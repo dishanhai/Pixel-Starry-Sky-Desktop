@@ -49,7 +49,11 @@ export function turnKey(items: Item[]): string {
 export function currentPlan(items: Item[], running: boolean): Plan | null {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
-    if (item.kind !== 'todo' || item.steps.length === 0) continue
+    if (item.kind !== 'todo') continue
+    if (!item.steps.length) {
+      if (item.id.startsWith('cx-plan-')) return null
+      continue
+    }
     const done = item.steps.filter(s => s.status === 'completed').length
     const later = items.slice(i + 1).filter(isTurnStart).length
     if (later === 0 || (running && later === 1 && done < item.steps.length))
@@ -99,22 +103,35 @@ const FOLD_STEPS_OVER = 8
 
 /** 已完成的步骤能不能收成一行：全做完时列全，看得到做了什么 */
 export const canFoldDone = (plan: Plan): boolean =>
-  plan.steps.length > FOLD_STEPS_OVER && plan.done >= FOLD_DONE_FROM && plan.done < plan.steps.length
+  plan.steps.length > FOLD_STEPS_OVER &&
+  plan.done >= FOLD_DONE_FROM &&
+  plan.done < plan.steps.length &&
+  !plan.steps.some(s => s.taskKey?.includes('.'))
 
 /** 这一轮计划的结果（写在执行那一行上，docs/ui/progress-card.md §11）：stoppedAt 是没做完时停在哪一步 */
 export function planResult(items: readonly Item[]): { done: number; total: number; stoppedAt: string | null } | null {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
-    if (item.kind !== 'todo' || item.steps.length === 0) continue
+    if (item.kind !== 'todo') continue
+    if (!item.steps.length) {
+      if (item.id.startsWith('cx-plan-')) return null
+      continue
+    }
     const done = item.steps.filter(s => s.status === 'completed').length
-    const at = item.steps.find(s => s.status === 'in_progress') ?? item.steps.find(s => s.status !== 'completed')
+    const at = item.steps[activeStep(item.steps)] ?? item.steps.find(s => s.status !== 'completed')
     return { done, total: item.steps.length, stoppedAt: at?.text ?? null }
   }
   return null
 }
 
-/** 当前步骤（进行中的第一个）的下标；没有时 -1 */
-export const activeStep = (steps: TodoStep[]): number => steps.findIndex(s => s.status === 'in_progress')
+/** Prefer the active child of the first running parent over the parent heading. */
+export function activeStep(steps: TodoStep[]): number {
+  const first = steps.findIndex(s => s.status === 'in_progress')
+  const key = steps[first]?.taskKey
+  if (!key || key.includes('.')) return first
+  const child = steps.findIndex(s => s.status === 'in_progress' && s.taskKey?.startsWith(key + '.'))
+  return child < 0 ? first : child
+}
 
 /** 居中的阅读列 1024 + 两侧各留卡片 352 和边距 20；留白不足时收成顶部一条，不挤压正文 */
 export const NARROW_PX = 1024 + 2 * (352 + 20)

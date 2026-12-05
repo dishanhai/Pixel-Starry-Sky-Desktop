@@ -5,6 +5,7 @@ import { array, object, string, number, type Message } from './process'
 import { diffAdded } from '../diff'
 import { MAX_OUTPUT, clip } from '../output'
 import { codexCommandParts } from './command'
+import { codexTodoSteps } from './todo'
 import { codexGeneratedImage, codexGenerationFailure, codexViewedImage } from './images'
 
 export function codexChanges(value: unknown): FileChange[] {
@@ -463,24 +464,11 @@ export class CodexTranslator {
     const id = 'cx-plan-' + string(params.turnId)
     this.lastAt = Date.now()
     const prev = this.items.get(id)
-    const item: Extract<Item, { kind: 'todo' }> = {
-      kind: 'todo',
-      id,
-      steps: array(params.plan).map(v => {
-        const p = object(v)
-        return {
-          text: string(p.step),
-          status: p.status === 'completed' ? 'completed' : p.status === 'inProgress' ? 'in_progress' : 'pending',
-        }
-      }),
-      status: 'running',
-    }
+    const steps = codexTodoSteps(params.plan)
+    if (prev?.kind === 'todo' && JSON.stringify(prev.steps) === JSON.stringify(steps)) return
+    const item: Extract<Item, { kind: 'todo' }> = { kind: 'todo', id, steps, status: 'running' }
     // 同一轮清单真的变了才算一次更新（和 Claude 合成一行时的「更新 N 次」一样）
-    if (prev?.kind === 'todo') {
-      const same = JSON.stringify(prev.steps) === JSON.stringify(item.steps)
-      const updates = same ? prev.updates : (prev.updates ?? 1) + 1
-      if (updates) item.updates = updates
-    }
+    if (prev?.kind === 'todo') item.updates = (prev.updates ?? 1) + 1
     this.items.set(id, item)
     this.emit({ type: 'item_completed', item })
   }

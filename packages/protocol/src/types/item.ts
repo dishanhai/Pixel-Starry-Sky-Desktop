@@ -24,6 +24,8 @@ export interface FileChange {
 }
 
 export interface TodoStep {
+  /** Stable Codex plan key. A dotted key identifies a subtask of its first segment. */
+  taskKey?: string
   text: string
   status: 'pending' | 'in_progress' | 'completed'
 }

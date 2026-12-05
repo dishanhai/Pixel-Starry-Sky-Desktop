@@ -8,6 +8,7 @@ import {
   type DispatchRequest,
 } from './agnes-dispatch'
 import { agnesEffort } from './agnes-effort'
+import { CODEX_TODO_INSTRUCTIONS, startCodexTodo, TODO_SERVER, TODO_TOOL } from './todo'
 import {
   ADVISOR_FAILURE_TEXT,
   advisorCandidates,
@@ -831,8 +832,17 @@ export class CodexSession implements EngineSession {
       }
     }
     const localDispatch = this.dispatchBridge
+    const todo = await startCodexTodo().catch(error => {
+      log.warn('Could not start the Codex TODO tool', { reason: describeError(error) })
+      return null
+    })
+    if (this.closed) {
+      todo?.close()
+      localDispatch?.close()
+      throw new Error('Codex session is closed')
+    }
     const environment = launched.env,
-      args = ['app-server', '--listen', 'stdio://', ...launched.args]
+      args = ['app-server', '--listen', 'stdio://', ...launched.args, ...(todo ? ['-c', todo.config] : [])]
     const ext = this.ctx.extensions,
       gatewayProvider = launched.gatewayProvider
     this.procViaGateway = !!gatewayProvider
@@ -848,6 +858,7 @@ export class CodexSession implements EngineSession {
         request: (id, method, params) => this.request(id, method, params),
         exit: (_code, tail) => {
           localDispatch?.close()
+          todo?.close()
           // 带开关启动时在 initialize 前退出：connect() 会不带开关重试，不在这里结束这一轮
           if (this.proc !== proc || (askFlag && this.startup === 'pending')) return
           if (!this.closed && this.active) this.finish('failed', tail || 'Codex process exited')
@@ -878,9 +889,8 @@ export class CodexSession implements EngineSession {
       if (allowed.length && !allowed.includes(policy.approvalPolicy))
         throw new Error('Codex managed requirements prohibit this permission mode')
       // 用户自己在 config.toml 配的审查人：不是自动审核模式时用它，不替用户改掉
-      const own = string(
-        object(object(await proc.request('config/read', {}).catch(() => ({}))).config).approvals_reviewer,
-      )
+      const ownConfig = object(object(await proc.request('config/read', {}).catch(() => ({}))).config)
+      const own = string(ownConfig.approvals_reviewer)
       this.ownReviewer = own === 'auto_review' || own === 'guardian_subagent' ? own : 'user'
       const modelProvider = gatewayProvider ?? (string(environment.PIXELSKY_CODEX_PROVIDER) || undefined)
       const threadParams = {
@@ -889,7 +899,13 @@ export class CodexSession implements EngineSession {
         // 显式带上来源：resume / fork 不带时 Codex 沿用线程自己存的来源，平台会话接以前用别的来源开的线程会绕过网关
         ...(modelProvider ? { modelProvider } : {}),
         // 附加文件夹：Codex 只靠可写目录不知道它们在哪，开线程时说一声
-        ...(record.extraDirs?.length ? { developerInstructions: extraDirsNote(record.extraDirs) } : {}),
+        developerInstructions: [
+          string(ownConfig.developer_instructions),
+          record.extraDirs?.length ? extraDirsNote(record.extraDirs) : '',
+          todo ? CODEX_TODO_INSTRUCTIONS : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
         ...(record.model ? { model: record.model } : {}),
         // 线程记着上次的档位：接上旧线程就要盖掉，不然压缩、目标模式的自动轮次还按旧的走
         ...this.serviceTier(),
@@ -2076,7 +2092,13 @@ export class CodexSession implements EngineSession {
       )
     } else if (method === 'item/started' || method === 'item/completed') {
       const item = object(params.item)
-      if (item.type === 'userMessage') {
+      if (item.type === 'mcpToolCall' && item.server === TODO_SERVER && item.tool === TODO_TOOL) {
+        if (method === 'item/completed' && item.status === 'completed' && object(item.result).isError !== true) {
+          this.active.activity = true
+          this.clearRetry()
+          this.translator.plan({ turnId: eventTurn, plan: object(item.arguments).plan })
+        }
+      } else if (item.type === 'userMessage') {
         const id = string(item.clientId || item.clientUserMessageId),
           pending = this.guidance.get(id)
         if (pending) {

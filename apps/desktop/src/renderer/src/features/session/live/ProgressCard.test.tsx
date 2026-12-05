@@ -74,6 +74,20 @@ describe('ProgressCard', () => {
     expect(html).toContain('步骤9号')
   })
 
+  it('keeps nested TODOs grouped and updates each child independently', () => {
+    const steps: TodoStep[] = [
+      { taskKey: '1', text: 'Build', status: 'in_progress' },
+      { taskKey: '1.1', text: 'API', status: 'completed' },
+      { taskKey: '1.2', text: 'UI', status: 'pending' },
+    ]
+    const html = render({ id: 'p', done: 1, steps })
+    expect(html.match(/data-todo-child="true"/g)).toHaveLength(2)
+    expect(html.indexOf('Build')).toBeLessThan(html.indexOf('API'))
+    expect(html.indexOf('API')).toBeLessThan(html.indexOf('UI'))
+    expect(html).toContain(tr('session.progress.steps', { done: 1, total: 3 }))
+    expect(html.match(/data-status="completed"/g)).toHaveLength(1)
+  })
+
   it('全做完时列全，不收', () => {
     const html = render({ id: 'p', done: 2, steps: [step('第一步', 'completed'), step('第二步', 'completed')] })
     expect(html).toContain('第一步')

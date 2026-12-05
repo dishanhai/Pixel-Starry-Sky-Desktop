@@ -413,6 +413,32 @@ describe('Codex app-server adapter', () => {
     host!.answer(session.id, 'approve', { type: 'deny' })
     await wait(() => host!.open(session.id).state === 'idle')
   })
+  it('streams one nested TODO per Codex turn, and skips it for simple requests', async () => {
+    const { session, messages } = setup(50, { env: { FAKE_CODEX_DEVELOPER_NOTE: 'Keep my project note.' } })
+    const todos = () => host!.open(session.id).items.filter(i => i.kind === 'todo')
+    await host!.send(session.id, '你好')
+    await wait(() => host!.open(session.id).state === 'idle')
+    const instructions = messages().find(m => m.method === 'thread/start')!.params.developerInstructions
+    expect(instructions).toContain('Keep my project note.')
+    expect(instructions).toContain('Skip it for simple questions')
+    expect(todos()).toEqual([])
+
+    await host!.send(session.id, 'test live TODO')
+    await wait(() => todos().length === 1)
+    expect(todos()[0]!.steps[1]).toMatchObject({ taskKey: '1.1', text: 'API', status: 'in_progress' })
+    await wait(() => host!.open(session.id).state === 'idle')
+    expect(todos()).toMatchObject([
+      {
+        updates: 2,
+        steps: [
+          { taskKey: '1', status: 'in_progress' },
+          { taskKey: '1.1', status: 'completed' },
+          { taskKey: '1.2', status: 'in_progress' },
+        ],
+      },
+    ])
+  })
+
   describe('自动审核', () => {
     const items = (id: string) => host!.open(id).items
     const started = (messages: () => Array<{ method: string; params: Record<string, unknown> }>, method: string) =>

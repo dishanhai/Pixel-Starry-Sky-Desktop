@@ -13,6 +13,7 @@
     "smoke": "vitest run --config vitest.smoke.config.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.1",
     "@pixelsky/protocol": "workspace:*",
     "yaml": "^2.9.1"
   },

@@ -460,6 +460,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         config: {
           ...(process.env.FAKE_CODEX_NO_MODEL ? {} : { model: 'fake-codex' }),
           model_provider: process.env.FAKE_CODEX_PROVIDER ?? 'fake',
+          ...(process.env.FAKE_CODEX_DEVELOPER_NOTE
+            ? { developer_instructions: process.env.FAKE_CODEX_DEVELOPER_NOTE }
+            : {}),
           windows: { sandbox: 'elevated' },
           ...(process.env.FAKE_CODEX_ADVISOR
             ? {
@@ -804,6 +807,37 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       // 缓停：收到 turn/interrupt 后约 1 秒才回 interrupted，且不会自己结束
       turn = { id, item: 'msg-' + next, text: '收到：' + text, timer: null, slow: text.includes('缓停') }
       emit('turn/started', { threadId: thread, turn: { id, status: 'inProgress' } })
+      if (text === 'test live TODO') {
+        response(m, { turn: { id, status: 'inProgress' } })
+        const plan = [
+          { step: '[1] Build', status: 'inProgress' },
+          { step: '[1.1] API', status: 'inProgress' },
+          { step: '[1.2] UI', status: 'pending' },
+        ]
+        const updateTodo = () =>
+          emit('item/completed', {
+            threadId: thread,
+            turnId: id,
+            item: {
+              type: 'mcpToolCall',
+              id: 'todo-' + plan[1].status,
+              status: 'completed',
+              server: 'pixelsky_live_todo',
+              tool: 'update_todo',
+              arguments: { plan },
+              result: { content: [{ type: 'text', text: 'TODO updated.' }] },
+            },
+          })
+        updateTodo()
+        setTimeout(() => {
+          if (turn?.id !== id) return
+          plan[1].status = 'completed'
+          plan[2].status = 'inProgress'
+          updateTodo()
+          finish('completed')
+        }, 350)
+        break
+      }
       if (process.env.FAKE_CODEX_IMAGE_PATH) {
         const item = { type: 'imageView', id: 'view-image-' + next, path: process.env.FAKE_CODEX_IMAGE_PATH }
         emit('item/started', { threadId: thread, turnId: id, item })
