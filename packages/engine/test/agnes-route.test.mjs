@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'vitest'
 import route from '../assets/agnes-dispatch/hooks/route.cjs'
 
@@ -81,4 +82,36 @@ test('marks only the first text item and preserves structured inputs', async () 
   ])
   const missing = await beforeDispatch(event, env('force'), async () => ok({ model: 'approved-worker' }))
   assert.equal(missing.hookSpecificOutput.permissionDecision, 'deny')
+})
+
+test('Codex 0.172 MultiAgentV2 reaches both the registered matcher and the route', async () => {
+  const manifest = JSON.parse(
+    readFileSync(new URL('../assets/agnes-dispatch/hooks/hooks.json', import.meta.url), 'utf8'),
+  )
+  const matcher = new RegExp(manifest.hooks.PreToolUse[0].matcher)
+  const toolName = 'collaborationspawn_agent'
+  for (const name of [toolName, 'collaboration.spawn_agent', 'collaboration:spawn_agent', 'spawn_agent', 'Agent'])
+    assert.equal(matcher.test(name), true, name)
+  for (const name of ['collaborationfollowup_task', 'unrelatedspawn_agent', 'apply_patch'])
+    assert.equal(matcher.test(name), false, name)
+
+  const dispatch = { ...event, tool_name: toolName }
+  const inherited = { ...dispatch, tool_input: { message: event.tool_input.message } }
+  let calls = 0
+  const evaluate = async () => {
+    calls++
+    return ok({ model: 'approved-worker', marker })
+  }
+  const denied = await beforeDispatch(inherited, env('force'), evaluate)
+  assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny')
+  assert.equal(calls, 0)
+
+  const forced = await beforeDispatch(dispatch, env('force'), evaluate)
+  assert.equal(forced.hookSpecificOutput.permissionDecision, 'allow')
+  assert.equal(forced.hookSpecificOutput.updatedInput.model, 'approved-worker')
+
+  const suggested = await beforeDispatch(inherited, env('suggest'), evaluate)
+  assert.match(suggested.hookSpecificOutput.additionalContext, /approved-worker/)
+  assert.equal(suggested.hookSpecificOutput.updatedInput, undefined)
+  assert.equal(calls, 2)
 })

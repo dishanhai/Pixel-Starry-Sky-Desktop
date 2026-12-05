@@ -442,7 +442,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
                     source: 'plugin',
                     pluginId: 'pixelsky-agnes-dispatch@pixelsky-agnes-builtin',
                     eventName: 'preToolUse',
-                    matcher: '^(collaboration[.:])?(spawn_agent|Agent)$',
+                    matcher: '^((collaboration[.:])?(spawn_agent|Agent)|collaborationspawn_agent)$',
                     enabled: true,
                     trustStatus: 'trusted',
                   },
@@ -763,7 +763,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
           .beforeDispatch(
             {
               hook_event_name: 'PreToolUse',
-              tool_name: 'spawn_agent',
+              tool_name: 'collaborationspawn_agent',
               session_id: thread,
               turn_id: id,
               tool_input: input,
