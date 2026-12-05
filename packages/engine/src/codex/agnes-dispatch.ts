@@ -128,7 +128,16 @@ export function registerBundledDispatch(
         replaced = old
       }
     }
-    const installed = (await command('list')).installed
+    // Listing all plugins can wait for unrelated remote catalogs. Query only our local marketplace.
+    const scoped = await exec(launcher, ['plugin', 'list', '--marketplace', AGNES_MARKETPLACE, '--json'], env, 8_000, {
+      cwd: dirname(root),
+    })
+    const installed = scoped.ok
+      ? parsed(scoped.stdout).installed
+      : /(?:unexpected|unrecognized|unknown) (?:argument|option)[^\r\n]*--marketplace/i.test(scoped.stderr)
+        ? (await command('list')).installed
+        : null
+    if (!scoped.ok && installed === null) throw new Error('无法读取 Agnes 内置市场的插件状态，请重试。')
     if (!Array.isArray(installed)) throw new Error('当前 Codex 未返回可识别的插件列表。')
     const plugin = installed.map(object).find(p => p.pluginId === AGNES_PLUGIN_ID)
     if (plugin && plugin.enabled !== true) throw new Error('Agnes 内置组件在 Codex 中已停用。')

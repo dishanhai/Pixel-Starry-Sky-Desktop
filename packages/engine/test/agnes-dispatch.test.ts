@@ -53,10 +53,29 @@ describe('Agnes built-in registration', () => {
     expect(cmd.mock.calls.map(([, args]) => args)).toEqual([
       ['plugin', 'marketplace', 'list', '--json'],
       ['plugin', 'marketplace', 'add', bundle, '--json'],
-      ['plugin', 'list', '--json'],
+      ['plugin', 'list', '--marketplace', 'pixelsky-agnes-builtin', '--json'],
       ['plugin', 'add', pluginId, '--json'],
     ])
     expect(cmd.mock.calls.every(call => call[2] === env)).toBe(true)
+  })
+
+  it('uses unscoped listing only on older Codex that does not accept --marketplace', async () => {
+    const cmd = vi
+      .fn<typeof run>()
+      .mockResolvedValueOnce(result({ marketplaces: [recognized] }))
+      .mockResolvedValueOnce({
+        ok: false,
+        started: true,
+        stdout: '',
+        stderr: "error: unexpected argument '--marketplace' found",
+        error: 'exit 2',
+      })
+      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.2' }] }))
+    await expect(registerBundledDispatch(launcher, env, bundle, cmd)).resolves.toEqual({ replaced: null })
+    expect(cmd.mock.calls.slice(1).map(([, args]) => args)).toEqual([
+      ['plugin', 'list', '--marketplace', 'pixelsky-agnes-builtin', '--json'],
+      ['plugin', 'list', '--json'],
+    ])
   })
 
   it('updates an enabled stale copy through native add', async () => {
