@@ -52,7 +52,7 @@ const todoTool = {
   // The server only validates arguments; the client displays the result as conversation progress.
   annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   description:
-    'Replace the live TODO list for your current turn. Keep other tasks and their statuses when updating one task.',
+    'Track multi-step work in the visible TODO bar before substantial work, and update each step as it starts or finishes. Skip simple work unless asked. Submit the full plan, keeping other tasks unchanged.',
   inputSchema: {
     type: 'object' as const,
     required: ['plan'],

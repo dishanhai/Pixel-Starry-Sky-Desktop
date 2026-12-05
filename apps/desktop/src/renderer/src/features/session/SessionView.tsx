@@ -36,6 +36,8 @@ import { ProgressCard, useProgress } from './live/ProgressCard'
 import { SubagentSettingsDialog } from './SubagentSettingsDialog'
 import { SubagentButton } from './SubagentButton'
 import { InlinePlan } from './live/InlinePlan'
+import { CodexTodoBar } from './live/CodexTodoBar'
+import { currentPlan } from './live/progressData'
 import { useMinimal } from '@/features/appearance/ThemeProvider'
 import { TraceContext, type TraceTarget } from './live/trace'
 import { PathLinksProvider } from '@/features/files/PathLinksProvider'
@@ -352,9 +354,14 @@ function LiveSessionView({
   const fullProgress = useProgress(snapshot, docked)
   // 极简模式：计划写在对话末尾，浮动卡片只剩子智能体（docs/ui/minimal-mode.md §3）
   const minimal = useMinimal()
-  const inlinePlan = minimal && !!snapshot && snapshot.state !== 'idle' ? fullProgress.plan : null
+  const codexTodo = snapshot?.record.engine === 'codex'
+  const codexPlan = useMemo(
+    () => (codexTodo && snapshot?.items ? currentPlan(snapshot.items, false) : null),
+    [codexTodo, snapshot?.items],
+  )
+  const inlinePlan = !codexTodo && minimal && !!snapshot && snapshot.state !== 'idle' ? fullProgress.plan : null
   const progress =
-    minimal && fullProgress.plan
+    (codexTodo || minimal) && fullProgress.plan
       ? { ...fullProgress, plan: null, visible: fullProgress.visible && fullProgress.agents.length > 0 }
       : fullProgress
   const traceInStrips = hasRuns && !progress.visible
@@ -862,6 +869,7 @@ function LiveSessionView({
                     {record?.pendingMerge && !readOnly && (
                       <PendingMergeBar sessionId={sessionId} pending={record.pendingMerge} />
                     )}
+                    {codexTodo && <CodexTodoBar key={sessionId} plan={codexPlan} />}
                     {readOnly ? (
                       <BranchReadOnlyBar />
                     ) : (

@@ -1276,6 +1276,7 @@ export const catalog = {
     zh: '查看追踪',
     en: 'View activity',
   },
+  'session.todo.noCurrent': { zh: '本轮未创建待办', en: 'No TODO for this turn' },
   'session.live.ItemRows.toDo': {
     zh: '待办',
     en: 'To-do',
