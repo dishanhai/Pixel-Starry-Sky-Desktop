@@ -33,7 +33,7 @@ export interface ProgressAgent {
 }
 
 /** 新的一轮：用户自己发、送到了的消息。引导、断线重连 / 额度恢复后自动发的「继续」（都带 reconnect）、没送达的都不算 */
-const isTurnStart = (item: Item): boolean =>
+const isTurnStart = (item: Item): item is Extract<Item, { kind: 'user' }> =>
   item.kind === 'user' && item.mode !== 'guidance' && item.reconnect === undefined && !item.dismissed
 
 /** 最近一轮的 key：最后一条开始新一轮的用户消息的 id（还没有时为空字符串） */
@@ -46,7 +46,7 @@ export function turnKey(items: Item[]): string {
  * 要显示的计划：最新一条待办，属于最近一轮；或者是上一轮没做完的、会话正在运行（你说「继续」时还看得到）。
  * 再往前的不显示：额度用完、中断后没勾完的旧计划，不能在之后每次回复时都冒出来
  */
-export function currentPlan(items: Item[], running: boolean): Plan | null {
+export function currentPlan(items: Item[], carry: boolean | 'resume'): Plan | null {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
     if (item.kind !== 'todo') continue
@@ -55,8 +55,11 @@ export function currentPlan(items: Item[], running: boolean): Plan | null {
       continue
     }
     const done = item.steps.filter(s => s.status === 'completed').length
-    const later = items.slice(i + 1).filter(isTurnStart).length
-    if (later === 0 || (running && later === 1 && done < item.steps.length))
+    const later = items.slice(i + 1).filter(isTurnStart)
+    const resume = carry === 'resume'
+      ? later.every(({ text }) => /^(?:继续(?:任务|上(?:一个?|次)任务)?|繼續(?:任務|上(?:一個?|次)任務)?|continue|resume)[.!。！]*$/iu.test(text.trim()))
+      : carry && later.length === 1
+    if (later.length === 0 || (resume && done < item.steps.length))
       return { id: item.id, steps: item.steps, done, ...(item.carried?.length ? { carried: item.carried } : {}) }
     return null
   }
