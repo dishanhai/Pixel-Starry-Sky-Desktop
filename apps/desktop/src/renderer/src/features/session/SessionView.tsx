@@ -869,7 +869,7 @@ function LiveSessionView({
                     {record?.pendingMerge && !readOnly && (
                       <PendingMergeBar sessionId={sessionId} pending={record.pendingMerge} />
                     )}
-                    {codexTodo && <CodexTodoBar key={sessionId} plan={codexPlan} />}
+                    {codexTodo && <CodexTodoBar key={`todo:${sessionId}`} plan={codexPlan} />}
                     {readOnly ? (
                       <BranchReadOnlyBar />
                     ) : (
