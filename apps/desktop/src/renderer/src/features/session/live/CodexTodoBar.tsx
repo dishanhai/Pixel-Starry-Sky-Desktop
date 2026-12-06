@@ -26,7 +26,7 @@ export function CodexTodoBar({ plan }: { plan: Plan | null }) {
         </span>
         <ChevronDown size={13} className="ml-auto group-open:rotate-180" />
       </summary>
-      <PlanStepsCard steps={plan.steps} className="max-h-32 overflow-y-auto" />
+      <PlanStepsCard steps={plan.steps} className="max-h-64 overflow-y-auto" />
     </details>
   )
 }

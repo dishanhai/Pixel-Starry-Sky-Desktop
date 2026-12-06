@@ -2,7 +2,7 @@ import { useI18n } from '@/i18n/I18nProvider'
 import { tr, translateMessage } from '../../i18n/core'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Bot, GitBranch, History, MessagesSquare } from 'lucide-react'
+import { Bot, GitBranch, History, ListTodo, MessagesSquare } from 'lucide-react'
 import { SessionHeader } from './SessionHeader'
 import { TerminalView } from '@/features/terminal/TerminalView'
 import { screens } from '@/features/terminal/screens'
@@ -36,8 +36,6 @@ import { ProgressCard, useProgress } from './live/ProgressCard'
 import { SubagentSettingsDialog } from './SubagentSettingsDialog'
 import { SubagentButton } from './SubagentButton'
 import { InlinePlan } from './live/InlinePlan'
-import { CodexTodoBar } from './live/CodexTodoBar'
-import { currentPlan } from './live/progressData'
 import { useMinimal } from '@/features/appearance/ThemeProvider'
 import { TraceContext, type TraceTarget } from './live/trace'
 import { PathLinksProvider } from '@/features/files/PathLinksProvider'
@@ -355,10 +353,6 @@ function LiveSessionView({
   // 极简模式：计划写在对话末尾，浮动卡片只剩子智能体（docs/ui/minimal-mode.md §3）
   const minimal = useMinimal()
   const codexTodo = snapshot?.record.engine === 'codex'
-  const codexPlan = useMemo(
-    () => (codexTodo && snapshot?.items ? currentPlan(snapshot.items, false) : null),
-    [codexTodo, snapshot?.items],
-  )
   const inlinePlan = !codexTodo && minimal && !!snapshot && snapshot.state !== 'idle' ? fullProgress.plan : null
   const progress =
     (codexTodo || minimal) && fullProgress.plan
@@ -869,7 +863,6 @@ function LiveSessionView({
                     {record?.pendingMerge && !readOnly && (
                       <PendingMergeBar sessionId={sessionId} pending={record.pendingMerge} />
                     )}
-                    {codexTodo && <CodexTodoBar key={`todo:${sessionId}`} plan={codexPlan} />}
                     {readOnly ? (
                       <BranchReadOnlyBar />
                     ) : (
@@ -902,6 +895,17 @@ function LiveSessionView({
                             )}
                             {snapshot && <SubagentButton snapshot={snapshot} />}
                             {snapshot && <SessionUsageButton sessionId={sessionId} />}
+                            {codexTodo && (
+                              <button
+                                type="button"
+                                className="press inline-flex items-center rounded px-1 hover:bg-hover hover:text-fg"
+                                aria-label={tr('projectTools.tasksTitle')}
+                                title={tr('projectTools.tasksTitle')}
+                                onClick={() => openRightTab('tasks')}
+                              >
+                                <ListTodo size={14} />
+                              </button>
+                            )}
                             {checkpoints && snapshot && (
                               <button
                                 ref={checkpointAnchor}

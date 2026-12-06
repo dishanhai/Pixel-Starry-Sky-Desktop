@@ -513,10 +513,12 @@ export function LiveTranscript({
   // 聊天模式或 Claude Code 风格：中间的回复直接显示，两段回复之间的过程各收成一行
   const processStyle = useProcessStyle()
   const interleave = viewMode.mode === 'chat' || processStyle === 'claude'
+  const codex = snapshot?.record.engine === 'codex'
   const blocks = useMemo(() => {
     if (changesCache.current.sessionId !== sessionId) changesCache.current = { sessionId, map: new Map() }
-    return toBlocks(reconnects.items, running, changesCache.current.map, { subagents, interleave })
-  }, [reconnects, running, sessionId, subagents, interleave])
+    const items = codex ? reconnects.items.filter(item => item.kind !== 'todo') : reconnects.items
+    return toBlocks(items, running, changesCache.current.map, { subagents, interleave })
+  }, [reconnects, running, sessionId, subagents, interleave, codex])
   // 每轮统计行对应的回复：和显示在外面的「最后的回复」是同一段（中间穿插工具调用的过渡话不算）
   // 每轮的版本（全部保留之后又有新改动要能看出来）；按完整快照算，和编辑器里 useTurnChanges 的 revision 一致
   const revisions = useMemo(() => turnRevisions(snapshot?.items ?? NO_ITEMS), [snapshot?.items])
