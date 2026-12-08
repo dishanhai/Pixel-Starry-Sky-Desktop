@@ -212,3 +212,54 @@ it('keeps manual tools, source reading, and closed-book benchmarks isolated', as
   expect(requests[2].instructions).toContain('Image generation is unavailable')
   expect(input.turns[0]?.content).toBe('question')
 })
+
+it('allows visual benchmarks beyond 180 seconds without retrying timed-out requests', async () => {
+  vi.useFakeTimers()
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+    const ctrl = new AbortController()
+    setTimeout(() => ctrl.abort(new DOMException('Timed out', 'TimeoutError')), ms)
+    return ctrl.signal
+  })
+  try {
+    let responseDelay = 181_000
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/models')) return Response.json({ models: [
+        { slug: 'gpt-6.2-sol', display_name: 'Sol', visibility: 'list' },
+      ] })
+      return new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(new Response(events(delta('<svg/>'), end))), responseDelay)
+        init.signal?.addEventListener('abort', () => {
+          clearTimeout(timer)
+          reject(init.signal?.reason)
+        }, { once: true })
+      })
+    })
+    vi.stubGlobal('fetch', fetch)
+    initNativeChat()
+    const sender = { id: 4, once: vi.fn(), removeListener: vi.fn(), isDestroyed: () => false, send: vi.fn() }
+    const send = handlers.get('native-chat:send')!
+    const request: NativeChatRequest = {
+      id: '11111111-1111-1111-1111-111111111111',
+      account: createHash('sha256').update('fixture-user:oaiapp_test').digest('hex'),
+      mode: 'codex',
+      model: 'gpt-6.2-sol',
+      benchmark: { runId: '22222222-2222-2222-2222-222222222222' },
+      turns: [{ role: 'user', content: 'one fixture' }],
+    }
+    const normal = expect(send({ sender }, request)).rejects.toThrow('NATIVE_CHAT_DEADLINE_EXCEEDED')
+    await vi.advanceTimersByTimeAsync(180_000)
+    await normal
+    const visual = { ...request, benchmark: { ...request.benchmark!, kind: 'visual' as const } }
+    const long = expect(send({ sender }, visual)).resolves.toEqual({ text: '<svg/>' })
+    await vi.advanceTimersByTimeAsync(181_000)
+    await long
+    responseDelay = 481_000
+    const limited = expect(send({ sender }, visual)).rejects.toThrow('NATIVE_CHAT_DEADLINE_EXCEEDED')
+    await vi.advanceTimersByTimeAsync(480_000)
+    await limited
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/responses'))).toHaveLength(3)
+  } finally {
+    timeout.mockRestore()
+    vi.useRealTimers()
+  }
+})

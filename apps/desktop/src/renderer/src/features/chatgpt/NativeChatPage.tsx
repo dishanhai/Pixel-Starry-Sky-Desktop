@@ -351,10 +351,14 @@ export function NativeChatPage({ active }: { active: boolean }) {
                   void send()
                 }
               }} />
-            {sending ? <button type="button" className="rounded-lg p-2 hover:bg-app" onClick={stop}
-              aria-label={t('nativeChat.stop')}><Square size={18} /></button> :
-              <button type="submit" className="rounded-lg bg-accent p-2 text-white disabled:opacity-40"
-                disabled={!draft.trim() || !model || !historyReady || accountBusy || pickingFiles} aria-label={t('nativeChat.send')}><ArrowUp size={18} /></button>}
+            <button type={sending ? "button" : "submit"}
+              className="press inline-flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-fg hover:opacity-90 disabled:opacity-40"
+              onClick={sending ? stop : undefined}
+              disabled={!sending && (!draft.trim() || !model || !historyReady || accountBusy || pickingFiles)}
+              aria-label={t(sending ? 'nativeChat.stop' : 'nativeChat.send')}>
+              {sending ? <Square key="stop" size={16} fill="currentColor" className="action-state" />
+                : <ArrowUp key="send" size={18} className="action-state" />}
+            </button>
           </div>
           {modelToolbar}
         </form>

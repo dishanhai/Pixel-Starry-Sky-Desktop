@@ -25,4 +25,8 @@ export function nativeChatModels(models: NativeChatModel[], mode: NativeChatMode
     : mode === 'codex' && /^(?:gpt-6(?:\.\d+)?-(?:astra|sol|terra|luna)|gpt-5\.6-(?:sol|terra))$/.test(id))
 }
 
-export type NativeChatRequest = { mode: NativeChatMode; id: string; account: string; model: string; turns: NativeChatTurn[]; effort?: NativeChatEffort; speed?: NativeChatSpeed; tool?: NativeChatTool; readOnlyFilesId?: string; benchmark?: { runId: string } }
+export const NATIVE_CHAT_TIMEOUT_MS = 180_000
+export const NATIVE_CHAT_VISUAL_TIMEOUT_MS = 8 * 60_000
+export const NATIVE_CHAT_DEADLINE_ERROR = 'NATIVE_CHAT_DEADLINE_EXCEEDED'
+
+export type NativeChatRequest = { mode: NativeChatMode; id: string; account: string; model: string; turns: NativeChatTurn[]; effort?: NativeChatEffort; speed?: NativeChatSpeed; tool?: NativeChatTool; readOnlyFilesId?: string; benchmark?: { runId: string; kind?: 'visual' } }

@@ -6,6 +6,8 @@ import { handle } from '../ipc/guard'
 import { API, accessToken, disconnect, loadConnection, signIn } from './authorization'
 import { NATIVE_CHAT_EFFORTS, MAX_BENCHMARK_CONCURRENCY, nativeChatEfforts, nativeChatModels, nativeChatSpeeds, type NativeChatSpeed, type NativeChatReply, type NativeChatModel, type NativeChatRequest, type NativeChatTurn, type NativeChatUsage } from '../../shared/types/native-chat'
 
+import { NATIVE_CHAT_DEADLINE_ERROR, NATIVE_CHAT_TIMEOUT_MS, NATIVE_CHAT_VISUAL_TIMEOUT_MS } from '../../shared/types/native-chat'
+
 const accountKey = (c: { subject: string; clientId: string }) =>
   createHash('sha256').update(c.subject + ':' + c.clientId).digest('hex')
 
@@ -200,6 +202,8 @@ export function initNativeChat() {
     const batch = input?.benchmark?.runId ?? null
     if (input?.benchmark && (typeof batch !== 'string' || !/^[a-f0-9-]{36}$/.test(batch)))
       throw new Error('Invalid benchmark run.')
+    if (input.benchmark?.kind !== undefined && input.benchmark.kind !== 'visual')
+      throw new Error('Invalid benchmark kind.')
     const sender = event.sender
     if (changingAccount || active.size >= MAX_BENCHMARK_CONCURRENCY ||
         [...active.values()].some(a => !batch || a.batch !== batch || a.owner !== sender.id ||
@@ -221,6 +225,7 @@ export function initNativeChat() {
     const stop = () => controller.abort()
     active.set(input.id, { owner: sender.id, batch, model: input.model, account: input.account, controller })
     sender.once('destroyed', stop)
+    let deadline: AbortSignal | undefined
     try {
       const c = await state()
       const model = c && nativeChatModels(c.models, input.mode).find(model => model.id === input.model)
@@ -239,6 +244,7 @@ export function initNativeChat() {
         chatInput({ ...input, turns })
       }
       // ChatGPT plan-usage tokens do not support hosted image generation or max_tool_calls.
+      deadline = AbortSignal.timeout(input.benchmark?.kind === 'visual' ? NATIVE_CHAT_VISUAL_TIMEOUT_MS : NATIVE_CHAT_TIMEOUT_MS)
       const response = await request('responses', {
         method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         body: JSON.stringify({
@@ -248,12 +254,15 @@ export function initNativeChat() {
           ...(effort === undefined ? {} : { reasoning: { effort } }),
           ...(speed === 'fast' ? { service_tier: 'priority' } : speed === 'ultrafast' ? { service_tier: speed } : {}),
         }),
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]),
+        signal: AbortSignal.any([controller.signal, deadline]),
       })
       if (!response.body) throw new Error('ChatGPT returned no reply stream.')
       return await chatStream(response.body, delta => {
         if (!sender.isDestroyed()) sender.send('native-chat:delta', input.id, delta)
       })
+    } catch (error) {
+      if (input.benchmark && deadline?.aborted && !controller.signal.aborted) throw new Error(NATIVE_CHAT_DEADLINE_ERROR)
+      throw error
     } finally {
       sender.removeListener('destroyed', stop)
       active.delete(input.id)

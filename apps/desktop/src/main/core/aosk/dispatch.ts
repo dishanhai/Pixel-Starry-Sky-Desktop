@@ -1,8 +1,8 @@
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { EngineHost } from '@pixelsky/engine'
-import type { MessageInput } from '@pixelsky/protocol'
+import type { MessageInput, SessionRecord } from '@pixelsky/protocol'
 import { isTask } from '../../../shared/aosk'
-import { executionSettings } from '../../../shared/aosk/execution'
+import { currentChannel, executionSettings, type StageModel } from '../../../shared/aosk/execution'
 import type { AoskWatchdog } from './watchdog'
 import { hasNativeWork } from './session-admission'
 
@@ -13,7 +13,10 @@ function inside(a: string, b: string): boolean {
 
 /** Hold transient reservations until the host has accepted the input. Native queue state then owns the lock. */
 export class AoskDispatcher {
-  constructor(private readonly watchdog?: AoskWatchdog) {}
+  constructor(
+    private readonly watchdog?: AoskWatchdog,
+    private readonly channelModels?: (record: SessionRecord) => Promise<StageModel[]>,
+  ) {}
   private readonly reserved = new Map<string, string[]>()
 
   async send(host: EngineHost, sessionId: string, raw: unknown, input: MessageInput) {
@@ -44,12 +47,21 @@ export class AoskDispatcher {
       (task.budget !== null && (task.spent ?? 0) >= task.budget)
     )
       throw new Error('AOSK_REJECTED: Stage unavailable or budget exhausted')
-    const catalog = stage.execution?.channel === 'self' ? await host.engineCatalog(record.engine) : undefined
     await host.prepare(sessionId)
-    const snapshot = host.openSession(sessionId).snapshot
+    const candidate = host.executionRecord(sessionId)
+    if (!candidate) throw new Error('AOSK_REJECTED: Session unavailable')
+    const route = stage.execution
+    const models = route && route.engine === candidate.engine && route.channel === currentChannel(candidate)
+      ? route.channel === 'self'
+        ? (await host.engineCatalog(candidate.engine)).models ?? []
+        : route.model !== candidate.model ? await this.channelModels?.(candidate) ?? [] : []
+      : []
     const latest = host.executionRecord(sessionId)
-    if (!latest) throw new Error('AOSK_REJECTED: Session unavailable')
-    const settings = executionSettings(stage.execution, latest, catalog?.models ?? [], snapshot.flags)
+    if (!latest || latest.platform?.account !== candidate.platform?.account)
+      throw new Error('AOSK_REJECTED: Session or account changed')
+    const snapshot = host.openSession(sessionId).snapshot
+    const own = route?.channel === 'self'
+    const settings = executionSettings(route, latest, own ? models : [], snapshot.flags, own ? [] : models)
     if (hasNativeWork(snapshot) || snapshot.queuePaused)
       throw new Error('AOSK_REJECTED: Session has pending work or approval')
     const paths = [latest.cwd, ...(latest.extraDirs ?? [])].map(p => resolve(p))

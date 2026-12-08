@@ -1,4 +1,5 @@
 import { useI18n } from '@/i18n/I18nProvider'
+import type { EngineCatalog } from '@pixelsky/protocol'
 import { tr, translateMessage } from '../../i18n/core'
 // 设置 › 模型通道（docs/ui/model-channels.md §2.1）：四张通道卡（状态 + 授权 / 登录按钮），自定义接口列在第四张里；
 // 最下面「新对话用：接着上次 / 固定为」（§2.6）
@@ -11,7 +12,7 @@ import { usePlatformCatalog } from '@/features/account/platform'
 import { useProviders } from '@/features/account/providers'
 import { selfModelLabel, selfModelOptions } from '@/features/engine/labels'
 import { useEngineCatalog } from '@/features/engine/catalog'
-import { useEngineState } from '@/features/engine/store'
+import { redetectEngines, useEngineState } from '@/features/engine/store'
 import { useMachines } from '@/features/machines/store'
 import { useSettings } from '@/features/settings/SettingsProvider'
 import { CustomApiSettings } from '@/features/settings/models/CustomApiSettings'
@@ -19,10 +20,13 @@ import {
   AUTH_ENGINE,
   buildChannelMenu,
   channelState,
+  isOpenCodeFreeModel,
+  openCodeModelOptions,
   sameTarget,
   type AuthChannel,
   type ChannelChoice,
   type ChannelId,
+  type ChannelState,
 } from './channelModel'
 import {
   CHANNEL_DIGIT,
@@ -45,6 +49,13 @@ import { DotChannelSection } from '@/features/dot/DotChannelSection'
 
 export function ChannelsSettings() {
   useI18n()
+  const engines = useChannelEngines()
+  const openCodeState = channelState('opencode', {
+    engines,
+    platform: { email: null, loaded: false, loading: false, groups: [] },
+    providers: [],
+  })
+  const openCodeCatalog = useEngineCatalog('opencode', openCodeState.kind === 'ready')
   return (
     <div data-setting-title={tr('modelChannels.title')} className="flex flex-col gap-3">
       <PlatformCard />
@@ -56,7 +67,8 @@ export function ChannelsSettings() {
           <CustomApiSettings />
         </div>
       </Card>
-      <NewTaskRow />
+      <OpenCodeCard state={openCodeState} catalog={openCodeCatalog} />
+      <NewTaskRow openCodeCatalog={openCodeCatalog} />
       <MenuLayoutRow />
     </div>
   )
@@ -453,8 +465,58 @@ function MenuLayoutRow() {
   )
 }
 
+function OpenCodeCard({ state, catalog }: { state: ChannelState; catalog: EngineCatalog | null }) {
+  const settings = useSettings()
+  const [refreshing, setRefreshing] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const models = catalog?.models ?? []
+  const free = models.filter(model => isOpenCodeFreeModel(model.id))
+  const refresh = async () => {
+    setRefreshing(true)
+    setFailed(false)
+    try {
+      await redetectEngines()
+    } catch {
+      setFailed(true)
+    } finally {
+      setRefreshing(false)
+    }
+  }
+  const status = channelStateText('opencode', state) ?? (
+    refreshing || !catalog ? tr('modelChannels.state.loading')
+      : !models.length ? tr('modelChannels.opencode.empty')
+        : tr('modelChannels.opencode.freeCount', { p0: models.length, p1: free.length })
+  )
+  return (
+    <Card
+      channel="opencode"
+      status={failed ? tr('modelChannels.opencode.empty') : status}
+      sub={tr('modelChannels.opencode.desc')}
+      icon={<EngineIcon engine="opencode" size={16} />}
+      primary={state.kind === 'ready' ? (
+        <Button variant="ghost" disabled={refreshing} onClick={() => void refresh()}>
+          {tr('modelChannels.opencode.refresh')}
+        </Button>
+      ) : (
+        <Button variant="ghost" onClick={() => settings.openSettings('engines')}>
+          {tr('modelChannels.action.view')}
+        </Button>
+      )}
+    >
+      {free.length > 0 && (
+        <details className="border-t border-line-subtle px-4 py-2 text-meta">
+          <summary className="cursor-pointer text-fg-secondary">{tr('modelChannels.opencode.freeModels')}</summary>
+          <ul className="mt-2 grid grid-cols-1 gap-1 text-fg-muted md:grid-cols-2">
+            {free.map(model => <li key={model.id} className="break-all">{model.label}</li>)}
+          </ul>
+        </details>
+      )}
+    </Card>
+  )
+}
+
 /** 「新对话用」：接着上次（默认）/ 固定为某个模型 */
-function NewTaskRow() {
+function NewTaskRow({ openCodeCatalog }: { openCodeCatalog: EngineCatalog | null }) {
   useI18n()
   const prefs = useChannelPrefs()
   const defaultEngine = useEngineState(s => s.defaults?.engine) ?? 'claude'
@@ -464,7 +526,6 @@ function NewTaskRow() {
   const claudeCatalog = useEngineCatalog('claude')
   const codexCatalog = useEngineCatalog('codex')
   const agyCatalog = useEngineCatalog('antigravity')
-  const openCodeCatalog = useEngineCatalog('opencode')
   const fixed = prefs.newTask.mode === 'fixed' ? prefs.newTask.choice : null
   const groups = buildChannelMenu({
     selection: fixed,
@@ -475,7 +536,7 @@ function NewTaskRow() {
       chatgpt: selfModelOptions('codex', codexCatalog?.models),
       google: selfModelOptions('antigravity', agyCatalog?.models),
     },
-    opencodeModels: selfModelOptions('opencode', openCodeCatalog?.models),
+    opencodeModels: openCodeModelOptions(openCodeCatalog?.models),
     providers: providers.providers,
     engines,
     remembered: prefs.executors,

@@ -18,6 +18,8 @@ describe('uncertain Dot delivery', () => {
     )
     expect(html).toContain('Submitted task')
     expect(html).toContain('Full text not confirmed')
+    expect(html.indexOf('已核对，解除等待（不重发）')).toBeLessThan(html.indexOf('Full text not confirmed'))
+    expect(html).toContain('bg-primary text-primary-fg')
     expect(html).toContain('https://chatgpt.com/dots/example')
     expect(html).toContain('已核对，解除等待（不重发）')
     expect(html).toContain('不会重发消息或撤回云端任务')
@@ -26,7 +28,7 @@ describe('uncertain Dot delivery', () => {
   it('disables clearing while the queue operation is pending', () => {
     expect(
       renderToStaticMarkup(
-        <DotDeliveryNotice text="" web="https://chatgpt.com/dots/example" busy onResolve={() => {}} />,
+        <I18nProvider><DotDeliveryNotice text="" web="https://chatgpt.com/dots/example" busy onResolve={() => {}} /></I18nProvider>,
       ),
     ).toContain('disabled=""')
   })

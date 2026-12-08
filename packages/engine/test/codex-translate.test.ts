@@ -357,3 +357,23 @@ describe('Codex 异步提问（request_user_input_async）转换', () => {
     })
   })
 })
+
+it('mirrors only completed file changes from agents owned by the parent turn and deduplicates replay', () => {
+  const events: EngineEvent[] = []
+  const t = new CodexTranslator(e => events.push(e))
+  const change = { type: 'fileChange', id: 'file-1', status: 'completed', changes: [
+    { path: 'src/a.ts', kind: { type: 'update' }, diff: '-old\n+new' },
+  ] }
+  t.item({ type: 'subAgentActivity', kind: 'started', id: 'spawn', agentThreadId: 'child-a', agentPath: '/main/fixer' }, true)
+  t.child('child-a', 'item/started', { item: change })
+  t.child('child-a', 'item/completed', { item: { ...change, status: 'failed' } })
+  t.child('child-a', 'item/completed', { item: change })
+  t.childFileChange('child-a', change)
+  t.child('child-b', 'item/completed', { item: change })
+  const next = new CodexTranslator(e => events.push(e), undefined, t.agents)
+  next.child('child-a', 'item/completed', { item: { ...change, id: 'too-late' } })
+  expect(events.filter(e => e.type === 'item_completed' && e.item.kind === 'file_change')).toEqual([
+    { type: 'item_completed', item: { kind: 'file_change', status: 'completed', id: 'cx-child-child-a:file-1',
+      subagent: 'fixer', subagentCall: 'cx-spawn', changes: [{ path: 'src/a.ts', kind: 'update', diff: '-old\n+new', added: 1, removed: 1 }] } },
+  ])
+})

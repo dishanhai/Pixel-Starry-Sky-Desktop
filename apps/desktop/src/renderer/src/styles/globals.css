@@ -2425,3 +2425,14 @@ svg[data-run='bot'] > :nth-last-child(-n + 2) {
 .composer-card[data-planning]:focus-within {
   border-color: var(--accent-border);
 }
+
+/* State feedback is opt-in; never animate the transcript or streamed values. */
+.action-state { animation: action-state-in var(--dur-base) var(--ease-out); }
+@keyframes action-state-in {
+  from { opacity: .45; transform: scale(.88); }
+  to { opacity: 1; transform: scale(1); }
+}
+:root[data-motion="off"] .action-state { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root[data-motion="system"] .action-state { animation: none; }
+}

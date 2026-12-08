@@ -1,3 +1,4 @@
+import { posix, win32 } from 'node:path'
 import type { DispatchReceipt } from './agnes-dispatch'
 import { stripAgnesTag, type AgnesAttribution } from './agnes-attribution'
 import { plainCodexMcpName } from '../mcp'
@@ -181,6 +182,9 @@ export class CodexTranslator {
   private readonly taggedChildren = new Map<string, string>()
   private readonly observedChildTasks = new Set<string>()
   private readonly dispatchReads = new Map<string, number>()
+  private readonly changeAgents = new Set<string>()
+  private readonly childDirectories = new Map<string, string>()
+  private readonly childTurns = new Map<string, string>()
 
   setAgnesAttribution(attribution: AgnesAttribution | undefined): void {
     this.agnes = attribution
@@ -298,11 +302,13 @@ export class CodexTranslator {
         ...(memoryCitations?.length ? { memoryCitations } : {}),
       }
     } else if (type === 'reasoning') {
+      const summary = array(raw.summary).map(string).join('\n\n')
       if (!this.reasoningStart.has(id)) this.reasoningStart.set(id, since)
       item = {
         kind: 'reasoning',
         id,
-        text: array(raw.summary).map(string).join('\n\n') || (prior?.kind === 'reasoning' ? prior.text : ''),
+        text: summary || (prior?.kind === 'reasoning' && prior.publicSummary ? prior.text : ''),
+        ...(summary || (prior?.kind === 'reasoning' && prior.publicSummary) ? { publicSummary: true as const } : {}),
         status,
         ...(status === 'running' || !timed ? {} : { durationMs: now - this.reasoningStart.get(id)! }),
       }
@@ -315,12 +321,15 @@ export class CodexTranslator {
         ...(wrapper ? { wrapper } : {}),
         // description 是命令说明（悬停时显示）；Codex 没有说明，不能放工作目录
         description: null,
+        ...(string(raw.cwd) ? { cwd: string(raw.cwd) } : prior?.kind === 'command' && prior.cwd ? { cwd: prior.cwd } : {}),
         output: clip(string(raw.aggregatedOutput)) || (prior?.kind === 'command' ? prior.output : ''),
         exitCode: typeof raw.exitCode === 'number' ? raw.exitCode : null,
         status,
       }
-    } else if (type === 'fileChange') item = { kind: 'file_change', id, changes: codexChanges(raw.changes), status }
-    else if (type === 'contextCompaction') {
+    } else if (type === 'fileChange') {
+      const cwd = string(raw.cwd) || (prior?.kind === 'file_change' ? prior.cwd : undefined)
+      item = { kind: 'file_change', id, changes: codexChanges(raw.changes), status, ...(cwd ? { cwd } : {}) }
+    } else if (type === 'contextCompaction') {
       const before = prior?.kind === 'compaction' ? prior : null
       const startedAt = before?.startedAt ?? Date.now()
       item = {
@@ -403,6 +412,7 @@ export class CodexTranslator {
           priorAgent = this.agents.get(agentId)
         const actual = string(raw.model)
         const eligible = spawns && status !== 'failed' && !!actual
+        if (spawns && status !== 'failed') this.changeAgents.add(agentId)
         if (eligible) this.agnesChildren.add(agentId)
         const marker = eligible ? (this.agnesMarker(string(raw.prompt)) ?? this.taggedChildren.get(agentId)) : undefined
         const matching = eligible && actual === this.agnes?.model
@@ -463,6 +473,7 @@ export class CodexTranslator {
       done = kind === 'completed'
     let toolUseId = prior?.toolUseId ?? null
     if (kind === 'started') {
+      if (raw.status !== 'failed') this.changeAgents.add(agentId)
       const id = 'cx-' + string(raw.id),
         item: Item = {
           kind: 'tool',
@@ -518,7 +529,42 @@ export class CodexTranslator {
     if (eligible && complete) this.readAgnesMarker(agentId)
   }
   /** 子智能体线程自己的事件：只算工具次数和 token，不进主对话 */
+  childChangeTurn(threadId: string): string | undefined {
+    return this.childTurns.get(threadId)
+  }
+  private childOwnsChanges(threadId: string): boolean {
+    return this.changeAgents.has(threadId)
+  }
+  childFileChange(threadId: string, raw: Message, directory?: string): void {
+    if (!this.childOwnsChanges(threadId) || raw.type !== 'fileChange' || raw.status !== 'completed')
+      return
+    const agent = this.agents.get(threadId)
+    const rawId = string(raw.id)
+    if (!agent || !/^[A-Za-z0-9_.-]{1,74}$/.test(rawId) || !/^[A-Za-z0-9_-]{1,70}$/.test(threadId)) return
+    const id = 'cx-child-' + threadId + ':' + rawId
+    const cwd = string(raw.cwd) || directory || this.childDirectories.get(threadId)
+    const prior = this.items.get(id)
+    if (prior && (prior.kind !== 'file_change' || prior.cwd || !cwd)) return
+    const paths = cwd?.startsWith('/') && !cwd.startsWith('//') ? posix : win32
+    const changes = codexChanges(raw.changes).map(change =>
+      cwd && paths.isAbsolute(cwd) && !paths.isAbsolute(change.path) ? { ...change, path: paths.resolve(cwd, change.path) } : change)
+    if (!changes.length) return
+    const item: Item = {
+      id, kind: 'file_change', status: 'completed', changes,
+      subagent: agent.label || threadId, subagentCall: agent.toolUseId ?? threadId,
+      ...(cwd ? { cwd } : {}),
+    }
+    this.items.set(id, item)
+    this.emit({ type: 'item_completed', item })
+  }
   child(threadId: string, method: string, params: Message): void {
+    const cwd = string(params.cwd || object(params.turn).cwd || object(params.thread).cwd)
+    if (this.childOwnsChanges(threadId)) {
+      if (cwd) this.childDirectories.set(threadId, cwd)
+      const turn = string(params.turnId || object(params.turn).id)
+      if (turn && !this.childTurns.has(threadId)) this.childTurns.set(threadId, turn)
+    }
+    if (method === 'item/completed') this.childFileChange(threadId, object(params.item), cwd || undefined)
     this.observeAgnesChild(threadId, method, params)
     if (method === 'item/completed' || method === 'thread/tokenUsage/updated') this.readAgnesMarker(threadId)
     const agent = this.agents.get(threadId)

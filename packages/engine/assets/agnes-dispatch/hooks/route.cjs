@@ -44,7 +44,7 @@ async function beforeDispatch(event, env, request = fetch) {
     const response = await request(env.PIXELSKY_AGNES_URL, {
       method: 'POST',
       redirect: 'error',
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(33_000),
       headers: { authorization: env.PIXELSKY_AGNES_AUTH, 'content-type': 'application/json' },
       body: JSON.stringify({
         threadId: event.session_id,

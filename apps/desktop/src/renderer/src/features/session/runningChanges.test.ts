@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { FileChange, Item } from '@pixelsky/protocol'
 import { toBlocks } from './live/changeBlocks'
-import { latestFile, runningChanges } from './runningChanges'
+import { latestFile, runningChanges, runningFileSource, splitRunningChanges } from './runningChanges'
 
 type Edit = Extract<Item, { kind: 'file_change' }>
 const patch = (path: string, added = 1, removed = 0): FileChange => ({ path, kind: 'update', diff: '', added, removed })
@@ -21,6 +21,14 @@ const user = (id: string, extra: Partial<Extract<Item, { kind: 'user' }>> = {}):
 })
 
 describe('runningChanges', () => {
+  it('routes the same Codex changes to exactly one chosen display and leaves other engines alone', () => {
+    const changes = runningChanges([user('u'), edit('a', [patch('a.ts')])], null)!
+    expect(splitRunningChanges(changes, 'codex', 'pill')).toEqual({ pill: changes, bar: null })
+    expect(splitRunningChanges(changes, 'codex', 'bar')).toEqual({ pill: null, bar: changes })
+    expect(splitRunningChanges(changes, 'opencode', 'pill')).toEqual({ pill: null, bar: changes })
+    expect(splitRunningChanges(null, 'codex', 'pill')).toEqual({ pill: null, bar: null })
+  })
+
   it('只算正在跑的这一轮；插话、断线重连的「继续」不另起一轮', () => {
     const r = runningChanges(
       [
@@ -59,10 +67,8 @@ describe('runningChanges', () => {
     )
     expect(r?.data.files).toHaveLength(1)
     expect(r?.data.added).toBe(6)
-    expect(r?.data.groups?.map(g => [g.label, g.added])).toEqual([
-      [null, 1],
-      ['写测试', 5],
-    ])
+    expect(r?.data.groups?.map(g => [g.key, g.added])).toEqual([['mixed', 6]])
+    expect(r && runningFileSource(r, 'a.ts')).toMatchObject({ main: true, group: 'mixed' })
   })
 
   it('刚改完的文件：分组的键和列表一致', () => {
@@ -70,10 +76,10 @@ describe('runningChanges', () => {
     expect(latestFile(runningChanges(items, null)!)).toBe('main:a.ts')
     const sub = edit('b', [patch('src/b.ts')], { subagent: '写测试', subagentCall: 'k1' })
     const r = runningChanges([...items, sub], null)!
-    expect(latestFile(r)).toBe('k1:src/b.ts')
-    expect(r.data.groups?.map(g => g.key)).toEqual(['main', 'k1'])
+    expect(latestFile(r)).toBe('agent:k1:src/b.ts')
+    expect(r.data.groups?.map(g => g.key)).toEqual(['main', 'agent:k1'])
     expect(latestFile(runningChanges([user('u'), edit('c', [patch('c.ts')], { subagent: '旧' })], null)!)).toBe(
-      'name:旧:c.ts',
+      'agent:name:旧:c.ts',
     )
   })
 
@@ -91,4 +97,16 @@ describe('runningChanges', () => {
     expect(runningChanges([...items, edit('b', [patch('a.ts')])], first)).not.toBe(first)
     expect(runningChanges([...items, user('u2')], first)).toBeNull()
   })
+})
+
+it('groups project-relative and absolute Windows paths once, retaining every participant', () => {
+  const result = runningChanges([
+    user('u'), edit('main',[patch('src/shared.ts'), patch('same-name.ts')]),
+    edit('agent-one',[patch('C:/Repo/SRC/shared.ts'), patch('C:/Other/same-name.ts')], { subagent: 'alpha', subagentCall: '1' }),
+    edit('agent-two',[patch('c:/repo/src/shared.ts')], { subagent: 'beta', subagentCall: '2' }),
+  ], null, 'C:/Repo')!
+  expect(result.data.files).toHaveLength(3)
+  expect(result.data.groups?.map(g => [g.key, g.files.length])).toEqual([['main', 1], ['agent:1', 1], ['mixed', 1]])
+  expect(runningFileSource(result, 'src/shared.ts')).toEqual({ group: 'mixed', main: true, agents: ['alpha', 'beta'] })
+  expect(latestFile(result)).toBe('mixed:src/shared.ts')
 })

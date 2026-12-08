@@ -32,6 +32,7 @@ export { AUTOCOMPACT_THRASHING, THINKING_SIGNATURE } from './claude/apiError'
 export { registerOwnClaudePid, unregisterOwnClaudePid, ownClaudePids } from './claude/process'
 export { CODEX_INPUT_ENV, CODEX_ROUTE_MODELS_ENV, CODEX_WINDOW_ENV } from './codex/context-config'
 export { CodexAdapter } from './codex'
+export { agnesContext } from './codex/agnes-context'
 export { OneShotError, type OneShotProblem, type OneShotReply, type OneShotRequest } from './oneshot'
 export { PixelAdapter } from './pixel'
 export { AntigravityAdapter } from './antigravity'
@@ -52,6 +53,7 @@ export {
   type DotAttachment,
   type DotFileData,
   DOT_FILE_LIMIT,
+  dotRetryable,
 } from './dot'
 export { pixelAutoWindow } from './pixel/context-window'
 export { searchQuery } from './search'

@@ -79,7 +79,15 @@ describe('Store.loadItemsAsync', () => {
     expect(sync[4].cutChars).toBe(15000)
     const bodies = sync.map(i => syncStore.body('s1', i))
 
-    for (const chunk of [1, 7, 64, 1 << 20]) {
+    // Exercise one-byte UTF-8 boundaries on a small fixture, without issuing tens of thousands
+    // of one-byte disk reads for the deliberately long command output on Windows.
+    a.appendItem('tiny', user('tiny-user', 'AAAA', '带中文的话'))
+    const tinyStore = new Store(dir)
+    const tiny = await tinyStore.loadItemsAsync('tiny', 1)
+    expect(tiny.items).toEqual(new Store(dir).loadItems('tiny'))
+    expect(tiny.bytes).toBe(statSync(file('tiny')).size)
+
+    for (const chunk of [31, 64, 1 << 20]) {
       writeFileSync(file('s1', 'items.undo.jsonl'), '')
       writeFileSync(file('s1', 'items.undo.jsonl.next'), '')
       const store = new Store(dir)

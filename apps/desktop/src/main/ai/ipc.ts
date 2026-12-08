@@ -137,8 +137,11 @@ export function aoskModelRequest(input: unknown): AoskModelRequest {
   return {
     ...channel,
     goal: v.goal,
+    ...(v.effort === undefined ? {} : { effort: oneOf(v.effort, ['low', 'medium', 'high'] as const) }),
     evidence,
     role: oneOf(v.role, AOSK_ROLES),
+    ...(v.role === 'review' && v.purpose === 'change-review' ? { purpose: 'change-review' as const } : {}),
+    ...(v.role === 'supervise' && v.purpose === 'supervision-reply' ? { purpose: 'supervision-reply' as const } : {}),
     language: oneOf(v.language, ['zh', 'en']),
   }
 }
@@ -280,14 +283,14 @@ export function initAi(ctx: AppContext) {
   })
 
   const assessments = new Set<string>()
-  const assess = async (input: unknown, abort?: AbortSignal): Promise<AoskModelResult> => {
+  const assess = async (input: unknown, abort?: AbortSignal, progress?: Parameters<typeof assessTask>[3]): Promise<AoskModelResult> => {
     const req = aoskModelRequest(input)
     if (abort?.aborted) return { ok: false, problem: 'cancelled', detail: '' }
     if (assessments.has(req.requestId) || running.has(req.requestId) || assessments.size >= 3)
       return { ok: false, problem: 'rateLimit', detail: 'AOSK 并发请求已满或请求重复' }
     assessments.add(req.requestId)
     try {
-      return await run(req, (deps, signal) => assessTask(deps, req, abort ? AbortSignal.any([signal, abort]) : signal))
+      return await run(req, (deps, signal) => assessTask(deps, req, abort ? AbortSignal.any([signal, abort]) : signal, progress))
     } finally {
       assessments.delete(req.requestId)
     }

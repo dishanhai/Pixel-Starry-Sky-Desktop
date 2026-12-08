@@ -3,11 +3,49 @@ import { transition } from './kernel'
 import type { Task } from './types'
 
 /** Locate evidence inside one exact turn, stopping at the next normal user message. */
-export function turnItems(items: Item[], turnId: string): Item[] {
+export function turnItems(items: readonly Item[], turnId: string): Item[] {
   const start = items.findIndex(i => i.kind === 'user' && i.turnId === turnId && i.mode !== 'guidance')
   if (start < 0) return []
   const end = items.findIndex((i, n) => n > start && i.kind === 'user' && i.mode !== 'guidance')
   return items.slice(start + 1, end < 0 ? undefined : end)
+}
+
+type CommandItem = Extract<Item, { kind: 'command' }>
+
+/** A command label is not an execution identity: a sibling agent or a different
+ * workspace/shell can run exactly the same script. Never guess an omitted cwd. */
+export function commandScope(item: CommandItem): string | null {
+  if (
+    !item.command ||
+    !item.cwd ||
+    !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(item.cwd) ||
+    (item.subagent && !item.subagentCall)
+  )
+    return null
+  return JSON.stringify([
+    item.cwd,
+    item.command,
+    item.subagentCall,
+    item.subagent,
+    item.wrapper?.shell,
+    item.wrapper?.line,
+    item.wrapper?.extra,
+  ])
+}
+
+export function outstandingFailures(items: readonly Item[]): Map<string, string> {
+  const failures = new Map<string, string>()
+  for (const item of items) {
+    if (item.kind === 'command') {
+      const key = commandScope(item) ?? JSON.stringify(['receipt', item.id])
+      if (item.status === 'failed' || (item.exitCode != null && item.exitCode !== 0)) failures.set(key, item.id)
+      else if (item.status === 'completed' && item.exitCode === 0 && !item.cut) failures.delete(key)
+    } else if (item.kind === 'tool' && (item.status === 'failed' || item.status === 'declined')) {
+      // A generic tool receipt does not identify all of its input parameters.
+      failures.set(JSON.stringify(['tool', item.id]), item.id)
+    }
+  }
+  return failures
 }
 
 export function observe(
@@ -29,17 +67,7 @@ export function observe(
     completed?.turnId === stage.turnId ? completed.outcome : receipt?.kind === 'turn_stats' ? receipt.outcome : null
   if (!outcome) return task
   const items = turnItems(snapshot.items, stage.turnId)
-  const failures = new Map<string, string>()
-  for (const item of items) {
-    if (item.kind === 'command') {
-      const signature = JSON.stringify([item.kind, item.subagentCall, item.command])
-      if (item.status === 'failed' || (item.exitCode !== null && item.exitCode !== 0)) failures.set(signature, item.id)
-      else if (item.status === 'completed' && item.exitCode === 0) failures.delete(signature)
-    } else if (item.kind === 'tool' && (item.status === 'failed' || item.status === 'declined')) {
-      // The generic tool summary does not uniquely identify its parameters.
-      failures.set(item.id, item.id)
-    }
-  }
+  const failures = outstandingFailures(items)
   const evidence = items
     .filter(
       i =>

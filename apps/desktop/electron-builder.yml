@@ -136,7 +136,7 @@ deb:
 # 更新源：GitHub Releases（CI 推 v* 标签时上传；本机 pnpm dist 不上传）
 publish:
   provider: github
-  owner: xiaoheoxo
+  owner: dishanhai
   repo: Pixel-Starry-Sky-Desktop
   releaseType: draft
 # 测试版也只生成 latest.yml：electron-updater 在测试版 Release 里找不到 beta.yml 时会回落到 latest.yml

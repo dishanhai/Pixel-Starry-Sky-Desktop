@@ -445,6 +445,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
           : { account: { type: 'apiKey' }, requiresOpenaiAuth: true },
       )
       break
+    case 'mcpServerStatus/list':
+      response(m, { data: [], nextCursor: null })
+      break
     case 'hooks/list':
       response(m, {
         data: [
@@ -543,6 +546,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       }
       // FAKE_CODEX_LOCKED：另一个进程正写着这个线程（终端里的 codex）。逗号分隔的线程 id；'1' 或 '*' 是所有线程
       if (m.method === 'thread/resume' && (lockedThread(p.threadId) || lockedByFile() || !holdThread(p.threadId))) {
+        if (process.env.FAKE_CODEX_RELEASE_LOCK_ON_REJECTION && lockedByFile())
+          rmSync(process.env.FAKE_CODEX_LOCKED_FILE, { force: true })
         out({ id: m.id, error: { code: -32000, message: 'thread ' + p.threadId + ' already has an active writer' } })
         break
       }
@@ -771,6 +776,27 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         }, 400)
         break
       }
+      if (process.env.FAKE_CODEX_TEAM && text === 'team protocol fixture') {
+        turn = { id, item: 'team-msg-' + next, text: 'fixture completed', timer: null, slow: false }
+        emit('turn/started', { threadId: thread, turn: { id, status: 'inProgress' } })
+        response(m, { turn: { id, status: 'inProgress' } })
+        const item = (source, i) => emit('item/completed', { threadId: source, turnId: id, item: i })
+        const invoke = (source, tag, args) => out({ method: 'item/tool/call', id: 'team-' + tag,
+          params: { threadId: source, turnId: id, callId: tag, tool: 'pixelsky_team', arguments: args } })
+        item(thread, { type: 'collabAgentToolCall', tool: 'spawnAgent', id: 'spawn-team',
+          senderThreadId: thread, receiverThreadIds: ['writer', 'reviewer'], agentsStates: {}, status: 'completed' })
+        invoke(thread, 'add', { action: 'add', title: 'verify adapter' })
+        invoke('outsider', 'forged', { action: 'claim', task: 1, actor: 'writer' })
+        invoke('writer', 'claim', { action: 'claim', task: 1 })
+        item('writer', { type: 'agentMessage', id: 'submit-public', text: 'PIXELSKY_TEAM '+JSON.stringify({
+          action: 'submit', task: 1, artifact: 'exact adapter diff', evidence: 'fixture test' }) })
+        invoke('writer', 'send', { action: 'message', to: 'reviewer', text: 'Review the adapter artifact.' })
+        invoke('reviewer', 'inbox', { action: 'inbox' })
+        item('writer', { type:'collabAgentToolCall', tool:'sendMessage', id:'p2p',
+          senderThreadId:'writer', receiverThreadIds:['reviewer'], prompt:'native note', agentsStates:{}, status:'completed' })
+        turn.timer = setTimeout(finish, 80)
+        break
+      }
       if (process.env.FAKE_AGNES_DISPATCH_TRUSTED && text === 'test native delegation') {
         turn = { id, item: 'msg-' + next, text: '', timer: null, slow: false }
         emit('turn/started', { threadId: thread, turn: { id, status: 'inProgress' } })
@@ -886,6 +912,22 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       emit('item/agentMessage/delta', { threadId: thread, turnId: id, itemId: turn.item, delta: turn.text })
       response(m, { turn: { id, status: 'inProgress' } })
       rateUpdate()
+      if (process.env.FAKE_CODEX_MOTION_STREAM === '1' && text === 'SHDT motion fixture') {
+        const current = turn
+        const started = process.env.FAKE_CODEX_MOTION_TURN
+        if (started) writeFileSync(started, JSON.stringify({ threadId: thread, turnId: id }), { flag: 'wx' })
+        let n = 0
+        // Sustained deltas during panel and session changes, with a bounded lifetime.
+        const tick = () => {
+          if (turn !== current) return
+          const delta = ' · SHDT-STREAM-' + ++n
+          current.text += delta
+          emit('item/agentMessage/delta', { threadId: thread, turnId: id, itemId: current.item, delta })
+          current.timer = setTimeout(n < 240 ? tick : finish, 35)
+        }
+        current.timer = setTimeout(tick, 35)
+        break
+      }
       if (text.includes('拦下')) {
         // 自动审核：和真 Codex 0.166.0 的事件顺序一样（docs/ui/codex-auto-review.md）
         const item = { type: 'commandExecution', id: 'review-cmd', command: 'rm -rf cache', status: 'inProgress' }

@@ -37,13 +37,7 @@ export function DataControls({ sessionId, onCleared }: { sessionId: string | nul
         await api.aosk.retention(sessionId, value, record.revision)
         setDays(value)
       } else if (action === 'export') {
-        const trace = await api.aosk.trace(sessionId)
-        const archive = await api.aosk.archive(sessionId)
-        const path = await api.conversationExport.save({
-          name: 'aosk-' + sessionId,
-          ext: 'json',
-          content: JSON.stringify({ schemaVersion: 1, sessionId, record, trace, archive }),
-        })
+        const path = await api.aosk.export(sessionId)
         if (path) setMessage(path)
       }
     } catch (error) {

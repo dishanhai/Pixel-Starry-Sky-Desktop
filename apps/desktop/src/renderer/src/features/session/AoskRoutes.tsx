@@ -2,43 +2,43 @@ import { useEffect, useRef, useState } from 'react'
 import { AOSK_ROLES, type AoskRole, type AoskModelResult, type AoskModelRequest } from '../../../../shared/types/ai'
 import { tr } from '@/i18n/core'
 import { AssessmentPool } from './aosk/requestPool'
+import { aoskModelLabel } from './aosk/modelIdentity'
 import type { BackgroundRoutes } from '../../../../shared/aosk/assessment/record'
 import { Select } from '@/ui'
 import { platformModels } from '@/features/account/platform'
-import { effectiveSource, commitCodexModel, useAiCommitSettings } from '@/features/settings/aiCommit'
+import { useAiCommitSettings } from '@/features/settings/aiCommit'
+import type { ExecutionRoute } from '../../../../shared/aosk'
 import { useCommitChannels } from '@/features/settings/models/useCommitChannels'
 import { channelRequest, problemText } from '@/features/panel/git/AiCommit'
 import {
-  chooseRoleRoute,
-  fallbackModel,
-  parsePreference,
+  selectAoskRoute,
+  sessionRoleRoute,
+  migrateRoleRoutes,
   routeId,
   type RoleRoute,
-  type RoutePreference,
-  type RouteMode,
 } from './aosk/routePolicy'
 
-const storageKey = 'pixelsky.aosk.roleRoutes.v1'
+const storageKey = 'pixelsky.aosk.modelRoute.v2'
 const read = () => {
   try {
-    return parsePreference(JSON.parse(localStorage.getItem(storageKey) ?? 'null'))
+    return localStorage.getItem(storageKey) ?? migrateRoleRoutes(JSON.parse(localStorage.getItem('pixelsky.aosk.roleRoutes.v1') ?? 'null'))
   } catch {
-    return parsePreference(null)
+    return ''
   }
 }
 interface RoleReceipt {
-  fallbackFrom?: string
   source: string
-  model: string
+  requestedModel?: string
+  reportedModel: string | null
   inTokens: number | null
   outTokens: number | null
   elapsed: number
   problem?: string
 }
-type Input = Pick<AoskModelRequest, 'role' | 'goal' | 'evidence' | 'language'>
+type Input = Pick<AoskModelRequest, 'role' | 'goal' | 'evidence' | 'language' | 'purpose'>
 
-export function useAoskRoutes(tokenBudget: number | null = null) {
-  const [prefs, setPrefs] = useState(read)
+export function useAoskRoutes(binding: ExecutionRoute | null, tokenBudget: number | null = null, sessionId?: string | null) {
+  const [choice, setChoice] = useState(read)
   const [receipts, setReceipts] = useState<Partial<Record<AoskRole, RoleReceipt>>>({})
   const [saveIssue, setSaveIssue] = useState(false)
   const { model } = useAiCommitSettings()
@@ -47,7 +47,7 @@ export function useAoskRoutes(tokenBudget: number | null = null) {
   const [pool] = useState(() => new AssessmentPool())
   useEffect(() => {
     const update = (event: StorageEvent) => {
-      if (event.key === null || event.key === storageKey) setPrefs(read())
+      if (event.key === null || event.key === storageKey) setChoice(read())
     }
     window.addEventListener('storage', update)
     const calls = running.current
@@ -56,10 +56,10 @@ export function useAoskRoutes(tokenBudget: number | null = null) {
       for (const call of calls) call.abort()
     }
   }, [])
-  function change(next: RoutePreference) {
-    setPrefs(next)
+  function change(next: string) {
+    setChoice(next)
     try {
-      localStorage.setItem(storageKey, JSON.stringify(next))
+      localStorage.setItem(storageKey, next)
       setSaveIssue(false)
     } catch {
       setSaveIssue(true)
@@ -82,29 +82,8 @@ export function useAoskRoutes(tokenBudget: number | null = null) {
       for (const model of new Set(models)) available.push({ source, model })
     }
   }
-  const source = effectiveSource(model, channels.ctx)
-  function autoRoute(role: AoskRole): RoleRoute | null {
-    if (!channels.channels.ready.some(c => c.source === source)) return null
-    if (source === 'custom') {
-      const p =
-        channels.providers.find(p => p.id === model.providerId) ??
-        (!model.providerId ? channels.providers[0] : undefined)
-      if (!p?.keyHint) return null
-      return available.find(r => r.providerId === p.id && r.model === (model.providerModel ?? p.models[0]?.id)) ?? null
-    }
-    let choice =
-      source === 'codex'
-        ? (commitCodexModel(model.codexModel, channels.codexModels) ?? '')
-        : source === 'claude'
-          ? (model.claudeModel ?? '')
-          : source === 'platform'
-            ? model.model
-            : ''
-    // Only upgrade an automatic model choice within the user's subscription, for decisions that need it.
-    if (source === 'codex' && model.codexModel === 'auto-mini' && ['judge', 'plan', 'review'].includes(role))
-      choice = channels.codexModels?.find(m => m.isDefault)?.id ?? choice
-    return { source, model: choice }
-  }
+  const selected = selectAoskRoute(choice, sessionRoleRoute(binding, available), available)
+  const bindingKey = JSON.stringify([selected, channels.platform.email, channels.platform.groupId])
   const label = (r: RoleRoute) =>
     [
       channels.name(r.source),
@@ -113,12 +92,13 @@ export function useAoskRoutes(tokenBudget: number | null = null) {
     ]
       .filter(Boolean)
       .join(' · ')
-  const resolve = (selected: RoleRoute) =>
-    channelRequest(
+  const resolve = async (selected: RoleRoute) => {
+    const config = await channelRequest(
       selected.source,
       {
         ...model,
         model: selected.model,
+        groupId: selected.source === 'platform' ? selected.groupId ?? null : null,
         providerId: selected.providerId ?? null,
         providerModel: selected.model,
         codexModel: selected.model || null,
@@ -126,6 +106,13 @@ export function useAoskRoutes(tokenBudget: number | null = null) {
       },
       channels,
     )
+    if ('problem' in config) return config
+    const route = config.request
+    if (selected.source === 'custom' &&
+      (route.providerId !== selected.providerId || route.model !== selected.model))
+      return { problem: 'provider' as const, detail: tr('aoskRoute.unavailable') }
+    return { request: { ...route, groups: route.groups.slice(0, 1) } }
+  }
   async function bind(language: 'zh' | 'en'): Promise<BackgroundRoutes> {
     const email = channels.platform.email
     const account = email
@@ -134,32 +121,19 @@ export function useAoskRoutes(tokenBudget: number | null = null) {
           b => b.toString(16).padStart(2, '0'),
         ).join('')
       : null
-    const models: BackgroundRoutes['models'] = {}
-    for (const role of ['supervise', 'judge', 'distill', 'review'] as const) {
-      const selected = chooseRoleRoute(prefs, role, autoRoute(role), available)
-      if (!selected) continue
-      const config = await resolve(selected)
-      if (
-        'request' in config &&
-        (selected.source !== 'custom' ||
-          (config.request.providerId === selected.providerId && config.request.model === selected.model))
-      ) {
-        models[role] = { ...config.request, groups: config.request.groups.slice(0, 1) }
-      }
-    }
-    return { language, account, models }
+    const config = selected ? await resolve(selected) : null
+    const route = config && 'request' in config ? config.request : null
+    return { language, account, route }
   }
   async function assess(input: Input, signal?: AbortSignal): Promise<AoskModelResult> {
-    const selected = chooseRoleRoute(prefs, input.role, autoRoute(input.role), available)
-    let fallbackFrom: string | undefined
     const begin = performance.now()
     const finish = (res: AoskModelResult): AoskModelResult => {
       setReceipts(prev => ({
         ...prev,
         [input.role]: {
-          fallbackFrom,
           source: selected ? channels.name(selected.source) : '',
-          model: res.ok ? res.model || selected?.model || '' : (selected?.model ?? ''),
+          requestedModel: res.ok ? res.requestedModel : selected?.model,
+          reportedModel: res.ok ? res.reportedModel ?? null : null,
           inTokens: res.ok ? (res.usage?.input ?? null) : null,
           outTokens: res.ok ? (res.usage?.output ?? null) : null,
           elapsed: Math.round(performance.now() - begin),
@@ -178,10 +152,13 @@ export function useAoskRoutes(tokenBudget: number | null = null) {
       return res
     }
     if (tokenBudget !== null) return finish({ ok: false, problem: 'failed', detail: tr('aoskRoute.budget') })
-    if (!selected || !window.pixelsky?.ai.aosk)
-      return finish({ ok: false, problem: 'model', detail: tr('aoskRoute.unavailable') })
+    if (!window.pixelsky?.ai.aosk)
+      return finish({ ok: false, problem: 'failed', detail: tr('aoskRoute.bridgeUnavailable') })
+    if (!selected)
+      return finish({ ok: false, problem: 'model', detail: tr('aoskRoute.selectModel') })
     const ctrl = new AbortController()
     const api = window.pixelsky.ai
+    const supervision = window.pixelsky.aosk
     const stop = () => ctrl.abort()
     signal?.addEventListener('abort', stop, { once: true })
     running.current.add(ctrl)
@@ -189,41 +166,23 @@ export function useAoskRoutes(tokenBudget: number | null = null) {
       if (signal?.aborted) return finish({ ok: false, problem: 'cancelled', detail: '' })
       const channel = await resolve(selected)
       if (ctrl.signal.aborted) return finish({ ok: false, problem: 'cancelled', detail: '' })
-      if ('problem' in channel) return finish({ ok: false, ...channel })
-      if (
-        selected.source === 'custom' &&
-        (channel.request.providerId !== selected.providerId || channel.request.model !== selected.model)
-      )
-        return finish({ ok: false, problem: 'provider', detail: tr('aoskRoute.unavailable') })
+      if ('problem' in channel) return finish({ ok: false, ...channel,
+        detail: problemText({ ...channel, source: selected.source, model: selected.model }, channels.name(selected.source)) || channel.detail })
       const body = { ...input, ...channel.request }
       const request = (body: typeof input & typeof channel.request) =>
         pool.run(JSON.stringify(body), ctrl.signal, async signal => {
           const requestId = crypto.randomUUID()
           const stop = () => {
-            void api.cancel(requestId).catch(() => {})
+            void (sessionId ? supervision.cancelAssessment(sessionId, requestId) : api.cancel(requestId)).catch(() => {})
           }
           signal.addEventListener('abort', stop, { once: true })
           try {
-            return await api.aosk({ ...body, requestId })
+            return await (sessionId ? supervision.assess(sessionId, { ...body, requestId }) : api.aosk({ ...body, requestId }))
           } finally {
             signal.removeEventListener('abort', stop)
           }
         })
-      let result = await request(body)
-      if (!result.ok && !ctrl.signal.aborted && model.codexModel === 'auto-mini') {
-        const next = fallbackModel(
-          input.role,
-          prefs,
-          selected,
-          result.problem,
-          channels.codexModels?.find(m => m.isDefault)?.id,
-        )
-        if (next) {
-          fallbackFrom = selected.model
-          result = await request({ ...body, model: next })
-        }
-      }
-      return finish(result)
+      return finish(await request(body))
     } catch (e) {
       return finish({ ok: false, problem: 'failed', detail: e instanceof Error ? e.message : String(e) })
     } finally {
@@ -231,48 +190,35 @@ export function useAoskRoutes(tokenBudget: number | null = null) {
       signal?.removeEventListener('abort', stop)
     }
   }
-  return { assess, bind, prefs, change, receipts, available, label, autoRoute, saveIssue }
+  return { assess, bind, bindingKey, choice, change, receipts, available, label, selected, saveIssue }
 }
 export function AoskRoutes({ routes: r }: { routes: ReturnType<typeof useAoskRoutes> }) {
-  const [role, setRole] = useState<AoskRole>('supervise')
   const options = r.available.map(route => ({ value: routeId(route), label: r.label(route) }))
-  const selected = chooseRoleRoute(r.prefs, role, r.autoRoute(role), r.available)
   return (
     <details className="rounded-md border border-line p-2 text-meta">
       <summary className="cursor-pointer">{tr('aoskRoute.title')}</summary>
       <div className="mt-2 grid gap-2">
-        <Select<RouteMode>
-          label={tr('aoskRoute.strategy')}
-          value={r.prefs.mode}
-          onChange={mode => r.change({ ...r.prefs, mode })}
-          options={(['auto', 'manual', 'mixed'] as const).map(value => ({ value, label: tr(`aoskRoute.${value}`) }))}
+        <Select
+          label={tr('aoskRoute.model')}
+          value={r.choice}
+          onChange={r.change}
+          options={[
+            { value: '', label: tr('aoskRoute.auto') },
+            ...(r.choice && !options.some(option => option.value === r.choice)
+              ? [{ value: r.choice, label: tr('aoskRoute.unavailable') }]
+              : []),
+            ...options,
+          ]}
         />
-        <Select<AoskRole>
-          label={tr('aoskRoute.role')}
-          value={role}
-          onChange={setRole}
-          options={AOSK_ROLES.map(value => ({ value, label: tr(`aoskRoute.${value}`) }))}
-        />
-        {r.prefs.mode !== 'auto' && (
-          <Select
-            label={tr('aoskRoute.model')}
-            value={r.prefs.pins[role] ?? ''}
-            onChange={value => r.change({ ...r.prefs, pins: { ...r.prefs.pins, [role]: value } })}
-            options={[
-              { value: '', label: tr(r.prefs.mode === 'mixed' ? 'aoskRoute.auto' : 'aoskRoute.choose') },
-              ...options,
-            ]}
-          />
-        )}
-        <p>{selected ? r.label(selected) : tr('aoskRoute.unavailable')}</p>
+        <p>{r.selected ? r.label(r.selected) : tr('aoskRoute.unavailable')}</p>
         {r.saveIssue && <p role="alert">{tr('aoskRoute.saveIssue')}</p>}
         {AOSK_ROLES.map(role => {
           const receipt = r.receipts[role]
           return (
             receipt && (
               <p key={role} className={receipt.problem ? 'text-warn' : 'text-fg-muted'}>
-                {tr(`aoskRoute.${role}`)} · {receipt.source} {receipt.fallbackFrom && receipt.fallbackFrom + ' → '}
-                {receipt.model} · {receipt.elapsed} ms ·{' '}
+                {tr(`aoskRoute.${role}`)} · {receipt.source}
+                {' · '}{aoskModelLabel(receipt)} · {receipt.elapsed} ms ·{' '}
                 {receipt.problem ??
                   tr('aoskRoute.tokens', { input: receipt.inTokens ?? '—', output: receipt.outTokens ?? '—' })}
               </p>

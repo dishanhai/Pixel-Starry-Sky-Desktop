@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join, relative, sep } from 'node:path'
 import { allMessages } from '../../../shared/i18n/translate'
 import { catalog } from '../../../shared/i18n/catalog'
@@ -9,6 +10,7 @@ import { pluginMessages } from '../../../shared/i18n/pluginMessages'
 import { sessionMessages } from '../../../shared/i18n/sessionMessages'
 import { commandMessages } from '../../../shared/i18n/commandMessages'
 import { codexMessages } from '../../../shared/i18n/codexMessages'
+import { codexModsMessages } from '../../../shared/i18n/codexModsMessages'
 import { pixelMessages } from '../../../shared/i18n/pixelMessages'
 import { ompMessages } from '../../../shared/i18n/ompMessages'
 import { projectToolsMessages } from '../../../shared/i18n/projectToolsMessages'
@@ -117,6 +119,7 @@ const dictionaries: Record<string, Record<string, unknown>> = {
   sessionMessages,
   commandMessages,
   codexMessages,
+  codexModsMessages,
   pixelMessages,
   ompMessages,
   projectToolsMessages,
@@ -223,6 +226,9 @@ const dictionaries: Record<string, Record<string, unknown>> = {
 const ALLOWED_DUPLICATES: string[] = []
 /** renderer/src 下含 CJK 的字符串字面量个数基线；减少后请同步调低。 */
 const HARDCODED_CJK_BASELINE = 355
+// Exact fork additions at 0fec183f relative to upstream 7ddfde39, not a larger global budget.
+// Hashes include multiplicity per file: editing, moving or adding a literal consumes the normal budget.
+const inheritedCjk = JSON.parse(readFileSync(join(__dirname, 'fork-cjk-literals.json'), 'utf8')) as Record<string, string[]>
 /** text('中文') 反查词典调用个数基线；减少后请同步调低。 */
 const TEXT_LOOKUP_BASELINE = 35
 
@@ -377,10 +383,15 @@ describe('i18n 防回归', () => {
     // data/ 是界面数据（空界面、导航、表单模板），原来在 mock/ 里，同样不计
     for (const file of sourceFiles(srcRoot).filter(f => !relative(srcRoot, f).startsWith('data' + sep))) {
       const code = readFileSync(file, 'utf8')
+      const inherited = [...(inheritedCjk[relative(srcRoot, file).split(sep).join('/')] ?? [])]
       for (const { value, start } of extractStrings(code)) {
         if (!CJK.test(value)) continue
         if (/(?<![\w$.])text\(\s*$/.test(code.slice(Math.max(0, start - 12), start))) lookups++
-        else literals++
+        else {
+          const index = inherited.length ? inherited.indexOf(createHash('sha256').update(value).digest('hex')) : -1
+          if (index < 0) literals++
+          else inherited.splice(index, 1)
+        }
       }
     }
     // 减少后请同步调低基线，避免回升

@@ -33,8 +33,8 @@
 
   --text: #20211f;
   --text-secondary: #4a4c47;
-  --text-muted: #777872;
-  --text-faint: #a3a39b;
+  --text-muted: #62645d;
+  --text-faint: #6e7068;
   --text-body: #3d3e3a;
 
   /* 配色自带的主色；强调色选「跟随配色」时 --accent* 就取这一组 */
@@ -190,8 +190,8 @@
 
   --text: #ecebe7;
   --text-secondary: #c2c0b6;
-  --text-muted: #9c9a92;
-  --text-faint: #6e6c66;
+  --text-muted: #aaa89f;
+  --text-faint: #98968d;
   --text-body: #dcdad3;
   --terminal-bg: #171716;
   --terminal-fg: #ecebe7;

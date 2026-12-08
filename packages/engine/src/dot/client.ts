@@ -71,6 +71,8 @@ export interface DotChatMessage {
   text: string
   createdAt: number
   attachments: DotAttachment[]
+  /** A native request exists; its choices and decision remain in ChatGPT. */
+  requiresConfirmation?: true
 }
 export interface DotReadReceipt {
   /** Native room cursor: the Dot has read messages through this creation time. */
@@ -417,7 +419,10 @@ export class DotClient {
         role: m.account_user_id === dot.memberId ? ('assistant' as const) : ('user' as const),
         text: m.content.text ?? '',
         createdAt: Date.parse(m.created_at),
-        attachments: (m.content.attachments ?? []).map(attachmentOf),
+        attachments: (m.content.attachments ?? [])
+          .map(attachmentOf)
+          .filter(file => !m.content.elicitation || m.account_user_id !== dot.memberId || file.type === 'thread' || !!file.fileId),
+        ...(m.account_user_id === dot.memberId && m.content.elicitation ? { requiresConfirmation: true as const } : {}),
       }))
   }
 

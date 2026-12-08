@@ -54,6 +54,8 @@ export interface OverviewPrefs {
 
 export const DEFAULT_OVERVIEW_PREFS: OverviewPrefs = {
   collapsed: [
+    'engineering-resources',
+    'model-execution',
     'context',
     'mcp',
     'usage',
@@ -120,16 +122,6 @@ export function orderedOverview<T extends { id: string; required?: boolean }>(
     ...remaining.filter(module => groups.includes(module.id)),
     ...(prefs.layout === 'minimal' ? [] : remaining.filter(module => !groups.includes(module.id))),
   ]
-}
-
-/** 进度卡片要不要停靠到概况：右栏开着、这个会话是当前窗格的、右栏选中概况。右栏只跟当前窗格，所以最多一份停靠 */
-export function dockTarget<T>(o: {
-  panelOpen: boolean
-  focused: boolean
-  tab: string | null
-  slot: T | null
-}): T | null {
-  return o.panelOpen && o.focused && o.tab === 'overview' ? o.slot : null
 }
 
 /** 最近一轮的总用时：断线重连的「继续」不算新的一轮，这一轮可能有好几条 turn_stats */

@@ -3,6 +3,7 @@ import { tr } from '@/i18n/core'
 import { useI18n } from '@/i18n/I18nProvider'
 import { CacheMissSettings } from './CacheMissSettings'
 import { ComposerAutoHeightSettings } from './ComposerAutoHeightSettings'
+import { CodexChangesDisplaySettings } from './CodexChangesDisplaySettings'
 import { ComposerStyleSettings } from './ComposerStyleSettings'
 import { FeatureTipsSettings } from './FeatureTipsSettings'
 import { FullAccessStripSettings } from './FullAccessStripSettings'
@@ -47,6 +48,7 @@ export function ChatSection() {
       </SettingGroup>
 
       <SettingGroup title={tr('settingsChat.running')}>
+        <CodexChangesDisplaySettings />
         <StopBackgroundAgentsSettings />
       </SettingGroup>
 

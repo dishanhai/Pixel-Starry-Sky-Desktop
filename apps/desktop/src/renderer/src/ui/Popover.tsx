@@ -26,6 +26,8 @@ interface PopoverProps {
   align?: PopoverAlign
   /** 和锚点的间隙（px），默认 4（mt-1）；原来写 mb-2 / ml-2 的传 8 */
   offset?: number
+  /** Reserve the top of the viewport for native window controls. */
+  topInset?: number
   /** 宽度取锚点的宽度（原来的 w-full） */
   matchWidth?: boolean
   /**
@@ -61,6 +63,7 @@ export function Popover({
   side = 'bottom',
   align = 'start',
   offset = 4,
+  topInset = 0,
   matchWidth = false,
   anchor,
   bare = false,
@@ -116,7 +119,7 @@ export function Popover({
         r,
         size,
         { width: vw, height: vh },
-        { side, align, offset, within: within?.() ?? undefined, bounds: modalBounds(a) },
+        { side, align, offset, topInset, within: within?.() ?? undefined, bounds: modalBounds(a) },
       )
       if (size.height > p.maxHeight) {
         el.style.maxHeight = `${p.maxHeight}px`
@@ -139,7 +142,7 @@ export function Popover({
       ro.disconnect()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- getAnchor 只读 ref
-  }, [open, side, align, offset, matchWidth, anchor])
+  }, [open, side, align, offset, topInset, matchWidth, anchor])
 
   useEffect(() => {
     if (!open) return

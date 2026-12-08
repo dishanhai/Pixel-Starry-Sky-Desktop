@@ -1,5 +1,78 @@
 import type { Candidate, PlanVersion, Preference, SpecFact, Stage, Strategy, Task, TaskSpecification } from './types'
 
+const phaseHeading =
+  /^(?:(?:phase|stage)\s+\d+|阶段\s*[一二三四五六七八九十零〇\d]+|第[一二三四五六七八九十零〇\d]+阶段)(?:\s*[:：.、—–-]|\s*$)/i
+const ordered = /^\d{1,2}[.)、]\s*\S/
+const listEntry = /^(?:[-*+]\s+|\d{1,2}[.)、]\s*)(.+)$/
+const acceptanceLabel =
+  /^(?:(全局|各阶段|每阶段|通用|最终|完工|整体|global|all[- ]stages?|every[- ]stage|final)\s*)?(?:验收(?:条件|标准)?|交付(?:条件|标准|物)?|acceptance(?: criteri(?:a|on))?|deliverables?)(?:\s*[:：]\s*(.*)|\s*)$/i
+const unadorned = (line: string) => line.trim().replace(/^#{1,6}\s+/, '')
+export function stripAcceptanceLabel(line: string): string {
+  const body = unadorned(line).replace(/^[-*+]\s+/, '')
+  return acceptanceLabel.exec(body)?.[2]?.trim() ?? body
+}
+
+/** Keep each clause's original line until assigning it to its source section. */
+function outline(goal: string) {
+  type Scope = 'section' | 'each' | 'final'
+  const phases: { title: string; line: number }[] = [],
+    numbered: typeof phases = []
+  const clauses: { text: string; line: number; scope: Scope }[] = []
+  let list: Scope | undefined
+  for (const [line, raw] of goal.split(/\r?\n/).entries()) {
+    const title = raw.trim(),
+      body = unadorned(title)
+    if (!body) continue
+    if (phaseHeading.test(body)) {
+      phases.push({ title, line })
+      list = undefined
+      continue
+    }
+    const entry = listEntry.exec(body)
+    const label = acceptanceLabel.exec(body.replace(/^[-*+]\s+/, ''))
+    if (label) {
+      const scope: Scope = /^(最终|完工|整体|final)$/i.test(label[1] ?? '') ? 'final' : label[1] ? 'each' : 'section'
+      list = label[2]?.trim() ? undefined : scope
+      if (list === undefined) clauses.push({ text: title, line, scope })
+    } else if (list && entry) {
+      clauses.push({ text: entry[1].trim(), line, scope: list })
+    } else {
+      list = undefined
+      if (ordered.test(body)) numbered.push({ title, line })
+      else if (/验收|交付|\b(?:acceptance|deliverables?)\b/i.test(body))
+        clauses.push({ text: title, line, scope: 'section' })
+    }
+  }
+  return { phases: phases.length ? phases : numbered.length > 1 ? numbered : [], clauses }
+}
+
+/** Original sections keep their gates. A new/unmatched outline defers orphaned
+ * gates to final handoff, never copying them onto unrelated intermediate tasks. */
+export function stageAcceptance(spec: TaskSpecification, titles: string[]): string[][] {
+  if (titles.length === 1) return [spec.acceptance.length ? [...spec.acceptance] : [titles[0]]]
+  const { phases, clauses } = outline(spec.goal)
+  const result: string[][] = titles.map(() => [])
+  const local = new Set<number>()
+  const slots = new Map<string, number>()
+  titles.forEach((title, i) => slots.set(title, slots.has(title) ? -1 : i))
+  const last = titles.length - 1
+  let section = -1
+  for (const clause of clauses) {
+    while (section + 1 < phases.length && phases[section + 1].line <= clause.line) section++
+    if (clause.scope === 'each') {
+      result.forEach(items => items.push(clause.text))
+    } else {
+      const title = section < 0 ? undefined : phases[section].title
+      const slot =
+        title && clause.scope === 'section' ? (title === titles[section] ? section : (slots.get(title) ?? -1)) : -1
+      const target = slot < 0 ? last : slot
+      result[target].push(clause.text)
+      local.add(target)
+    }
+  }
+  return result.map((items, i) => (local.has(i) ? items : [titles[i], ...items]))
+}
+
 export function specification(original: string): TaskSpecification {
   if (!original.trim()) throw new Error('任务目标不能为空')
   const lines = original.split(/\r?\n/).map(line => line.trim())
@@ -24,27 +97,8 @@ export function specification(original: string): TaskSpecification {
     facts,
     risk: facts.some(f => f.kind === 'risk') ? 'elevated' : 'unknown',
     contextRefs: [],
-    acceptance: lines.filter(line => /验收|交付|\b(acceptance|deliverable)\b/i.test(line)),
+    acceptance: outline(original).clauses.map(c => c.text),
   }
-}
-
-/** Preserve user-authored phase boundaries. Unstructured requests take the single-turn path. */
-function headings(goal: string): string[] {
-  const explicit = [
-    ...new Set(
-      goal
-        .split(/\r?\n/)
-        .filter(line => /^\s*(?:Phase\s+\d+|阶段\s*[一二三四五六七八九十\d]+)\s*[:：.、\-]/i.test(line))
-        .map(line => line.trim()),
-    ),
-  ]
-  if (explicit.length) return explicit
-  // Only promote a user-authored ordered list when it contains multiple steps.
-  const ordered = goal
-    .split(/\r?\n/)
-    .map(l => l.trim())
-    .filter(l => /^\d{1,2}[.)、]\s*\S/.test(l))
-  return ordered.length > 1 ? [...new Set(ordered)] : []
 }
 
 export function planCandidates(
@@ -52,7 +106,7 @@ export function planCandidates(
   budget: number | null = null,
   preference: Preference = 'balanced',
 ): Candidate[] {
-  const phases = headings(spec.goal).length
+  const phases = outline(spec.goal).phases.length
   const review = requiresReview(spec)
   const complex = phases > 1 || spec.goal.length >= 1200 || spec.acceptance.length >= 3 || spec.risk === 'elevated'
   const strategies: Strategy[] = ['direct']
@@ -99,23 +153,26 @@ export function plan(
   retained: Stage[] = [],
   strategy = planCandidates(spec)[0].strategy,
 ): Stage[] {
-  const phases = headings(spec.goal)
+  const phases = outline(spec.goal).phases.map(phase => phase.title)
   const proposed = phases.length > 1 && strategy !== 'direct' ? phases : [spec.goal]
-  const titles = proposed.filter(title => !retained.some(stage => stage.title === title))
+  const acceptance = stageAcceptance(spec, proposed)
   const stages = [...retained]
-  for (const title of titles) {
+  for (const [index, title] of proposed.entries()) {
+    if (retained.some(stage => stage.title === title)) continue
     const prior = stages.at(-1)
     stages.push({
       id: `p${revision}-s${stages.length + 1}`,
       title,
       dependsOn: prior ? [prior.id] : [],
-      acceptance: spec.acceptance.length ? [...spec.acceptance] : [title],
+      acceptance: acceptance[index],
       state: 'pending',
       attempt: 0,
       turnId: null,
       evidence: [],
       spent: null,
-      ...((strategy === 'reviewed' || requiresReview(spec)) && title === titles.at(-1) ? { requireReview: true } : {}),
+      ...((strategy === 'reviewed' || requiresReview(spec)) && index === proposed.length - 1
+        ? { requireReview: true }
+        : {}),
     })
   }
   return stages

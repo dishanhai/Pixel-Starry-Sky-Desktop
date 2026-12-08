@@ -35,7 +35,7 @@ export function emptySnapshot(record: SessionRecord, items: Item[] = []): Sessio
 /** 一轮异常结束时，还在进行中的条目统一改成这个状态 */
 /** 一轮结束时把还在跑的条目收尾；后台子智能体的工具不跟着这一轮结束 */
 export function settle(item: Item, status: ItemStatus): Item {
-  if (item.kind === 'user' || item.kind === 'notice' || item.kind === 'turn_stats') return item
+  if (item.kind === 'user' || item.kind === 'notice' || item.kind === 'turn_stats' || item.kind === 'aosk') return item
   if ((item.kind === 'command' || item.kind === 'tool' || item.kind === 'file_change') && item.background) return item
   return item.status === 'running' ? { ...item, status } : item
 }

@@ -1,3 +1,4 @@
+import { useStatusFlash } from '@/ui/useStatusFlash'
 import { AgnesModelBadge } from './AgnesModelBadge'
 import { translateMessage } from '../../../i18n/core'
 import { useI18n } from '@/i18n/I18nProvider'
@@ -183,6 +184,7 @@ function AgentRow({
 }) {
   useI18n()
   const s = runState(a.state)
+  const stateIcon = useStatusFlash(s)
   const meta = [
     files > 0 && tr(files === 1 ? 'session.changes.agentFile' : 'session.changes.agentFiles', { n: files }),
     a.type,
@@ -210,7 +212,7 @@ function AgentRow({
         'w-full items-center rounded-md px-2 py-1 text-left text-meta hover:bg-hover disabled:cursor-default disabled:hover:bg-transparent',
       )}
     >
-      <StateIcon state={a.state} />
+      <span ref={stateIcon} className="inline-flex"><StateIcon state={a.state} /></span>
       <span className="flex min-w-0 flex-col">
         <span className="truncate text-list text-fg">
           {a.label || a.id || tr('session.live.AgentTracePanel.queued')}

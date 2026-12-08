@@ -31,6 +31,7 @@ import { findActiveAsyncQuestion, findNextStep } from './live/asyncQuestionModel
 import type { PlanActions } from './live/PlanReview'
 import { ApprovalWaitContext } from './live/approvals/focus'
 import { focusComposer } from './composerTarget'
+import { appendComposerDraft, composerDraft } from '@/features/engine/drafts'
 import { AgentTracePanel } from './live/AgentTracePanel'
 import { KeptAgentsStrip, TaskStrip } from './live/SessionStrips'
 import { keptAgents } from './live/subagentStop'
@@ -70,12 +71,11 @@ import { clearReviewComments, reviewMessage, useReviewComments } from './reviewC
 import { DiffCommentsContext } from '@/ui/code/diffComments'
 import { TurnCommentsContext, type TurnCommentsValue } from './TurnCommentCards'
 import { openTurnComment, turnOfItem } from './turnComments'
-import { paneActions, usePaneState } from '@/features/panes/store'
-import { focusedTab } from '@/features/panes/tree'
+import { paneActions } from '@/features/panes/store'
 import { useAppMode } from '@/features/coding/mode'
-import { dockTarget } from '@/features/panel/overview/overviewModel'
-import { useOverviewSlot } from '@/features/panel/overviewSlot'
-import { openRightTab, useActivePanelTab } from '@/features/panel/workspaceStore'
+import { openRightTab } from '@/features/panel/workspaceStore'
+import { ConversationInfoRail } from './ConversationInfoRail'
+import { setConversationInfoOpen, useConversationInfoOpen } from '@/features/panel/overview/conversationInfo'
 import { openSessionPage } from '@/features/checks/SessionCheckBar'
 import { portUrl } from '@/features/coding/bottom/portsModel'
 import { machineOf } from '@/features/machines/store'
@@ -368,10 +368,21 @@ function LiveSessionView({
   // 计划和子智能体在右上角的进度卡片里；卡片显示时「智能体活动」也放进卡片（docs/ui/progress-card.md）
   // 右栏选中概况时卡片停靠进去（docs/ui/desktop-parity.md §3.1），对话区不留第二份。代码模式的 panelOpen 总是 false
   const appMode = useAppMode()
-  const panelTab = useActivePanelTab()
-  const focused = usePaneState(s => focusedTab(s.layout) === sessionId)
-  const overviewSlot = useOverviewSlot()
-  const dockTo = dockTarget({ panelOpen, focused, tab: panelTab, slot: overviewSlot })
+  const infoOpen = useConversationInfoOpen(sessionId)
+  const showInfo = infoOpen && appMode !== 'code' && tui?.mode !== 'terminal'
+  const [overviewSlot, setOverviewSlot] = useState<{ sessionId: string; node: HTMLDivElement } | null>(null)
+  const bindOverviewSlot = useCallback(
+    (node: HTMLDivElement | null) => setOverviewSlot(node && sessionId ? { sessionId, node } : null),
+    [sessionId],
+  )
+  const dockTo = showInfo && overviewSlot?.sessionId === sessionId ? (overviewSlot?.node ?? null) : null
+  const closeInfo = () => {
+    if (!sessionId) return
+    setConversationInfoOpen(sessionId, false)
+    Array.from(document.querySelectorAll<HTMLButtonElement>('[data-conversation-info-toggle]'))
+      .find(button => button.dataset.conversationInfoToggle === sessionId)
+      ?.focus({ preventScroll: true })
+  }
   const docked = !!dockTo
   const fullProgress = useProgress(snapshot, docked)
   // 极简模式：计划写在对话末尾，浮动卡片只剩子智能体（docs/ui/minimal-mode.md §3）
@@ -579,7 +590,7 @@ function LiveSessionView({
         docked={docked}
         onConfigure={snapshot?.record.engine === 'pixel' ? () => setSubagentSettings(true) : undefined}
         overrideCount={record?.subagentOverrides?.length ?? 0}
-        onDock={appMode === 'code' ? undefined : () => openRightTab('overview')}
+        onDock={appMode === 'code' ? undefined : () => setConversationInfoOpen(sessionId, true)}
       />
     ) : null
 
@@ -753,237 +764,274 @@ function LiveSessionView({
               ) : sessionId ? (
                 <>
                   {record?.branch && <BranchBanner record={record} />}
-                  <div ref={body} className="conversation-body relative flex min-h-0 flex-1 flex-col overflow-hidden">
-                    {/* 要是对话区的直接子元素，放最前：收起时那一条占布局、排在最上面；搜索条靠 CSS 的 :has(> …) 避让 */}
-                    {/* portal 保留 React 上下文：停靠后点子智能体照样走 TraceContext */}
-                    {progressCard && dockTo ? createPortal(progressCard, dockTo) : progressCard}
-                    {subagentSettings && snapshot?.record.engine === 'pixel' && (
-                      <SubagentSettingsDialog
-                        key={snapshot.record.id}
-                        snapshot={snapshot}
-                        onClose={() => setSubagentSettings(false)}
-                      />
-                    )}
-                    {showStrips && (
+                  <div className="relative flex min-h-0 min-w-0 flex-1 @max-[760px]/conversation:flex-col-reverse">
+                    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                       <div
-                        ref={strips}
-                        className="conversation-inset conversation-reading conversation-reading-strips shrink-0 pt-3"
+                        ref={body}
+                        className="conversation-body relative flex min-h-0 flex-1 flex-col overflow-hidden"
                       >
-                        <div className="conversation-message flex flex-col gap-2">
-                          {traceInStrips && (
-                            <div className="flex justify-end">
-                              <button
-                                type="button"
-                                onClick={() => openTrace()}
-                                className="press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-meta text-fg-muted hover:bg-hover hover:text-fg"
-                              >
-                                <Bot size={13} strokeWidth={1.75} />
-                                {tr('session.live.AgentTracePanel.agentActivity')}{' '}
-                              </button>
+                        {/* 要是对话区的直接子元素，放最前：收起时那一条占布局、排在最上面；搜索条靠 CSS 的 :has(> …) 避让 */}
+                        {/* portal 保留 React 上下文：停靠后点子智能体照样走 TraceContext */}
+                        {progressCard && dockTo ? createPortal(progressCard, dockTo) : progressCard}
+                        {subagentSettings && snapshot?.record.engine === 'pixel' && (
+                          <SubagentSettingsDialog
+                            key={snapshot.record.id}
+                            snapshot={snapshot}
+                            onClose={() => setSubagentSettings(false)}
+                          />
+                        )}
+                        {showStrips && (
+                          <div
+                            ref={strips}
+                            className="conversation-inset conversation-reading conversation-reading-strips shrink-0 pt-3"
+                          >
+                            <div className="conversation-message flex flex-col gap-2">
+                              {traceInStrips && (
+                                <div className="flex justify-end">
+                                  <button
+                                    type="button"
+                                    onClick={() => openTrace()}
+                                    className="press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-meta text-fg-muted hover:bg-hover hover:text-fg"
+                                  >
+                                    <Bot size={13} strokeWidth={1.75} />
+                                    {tr('session.live.AgentTracePanel.agentActivity')}{' '}
+                                  </button>
+                                </div>
+                              )}
+                              <TaskStrip
+                                sessionId={sessionId}
+                                tasks={tasks}
+                                onOpenPort={
+                                  machineOf(sessionId) === 'local'
+                                    ? port => openSessionPage(sessionId, portUrl(port))
+                                    : undefined
+                                }
+                              />
                             </div>
-                          )}
-                          <TaskStrip
-                            sessionId={sessionId}
-                            tasks={tasks}
-                            onOpenPort={
-                              machineOf(sessionId) === 'local'
-                                ? port => openSessionPage(sessionId, portUrl(port))
-                                : undefined
+                          </div>
+                        )}
+                        {/* 对话里的图片不带数据，按会话 id 按需取原图（attachments/imageSource.ts） */}
+                        <ImageSessionContext.Provider value={sessionId}>
+                          <CheckpointsContext.Provider value={checkpoints}>
+                            <MessageActionsContext.Provider value={branch.messageActions}>
+                              <ApprovalWaitContext.Provider value={approvalWait}>
+                                <RunCommandContext.Provider value={runCommand}>
+                                  <TranscriptProjection
+                                    snapshot={snapshot}
+                                    onForward={sessionId && composer ? draft => {
+                                      const key = composerDraftKey(draftKey, composer)
+                                      if (!composerDraft(key).includes(draft)) appendComposerDraft(key, draft)
+                                      focusComposer(key)
+                                      toast(tr('aosk.alert.draftReady'))
+                                    } : undefined}
+                                  >
+                                    <LiveTranscript
+                                      snapshot={snapshot}
+                                      footer={
+                                        // shortcut: 规格写在最后一轮的过程上方，这里放在对话末尾（离输入框近，不用改分块），有人觉得不明显再挪
+                                        <>
+                                          {thinkingNote}
+                                          {inlinePlan && (
+                                            <InlinePlan plan={inlinePlan} working={fullProgress.working} />
+                                          )}
+                                          {/* 「下一步」框跟着对话走，在最后一轮的后面（docs/ui/next-step.md）；回答后收起（motion-v2.md §5） */}
+                                          <Leaving>
+                                            {nextStep &&
+                                              !activeAsyncQuestion &&
+                                              sessionId &&
+                                              !snapshot?.pending.length && (
+                                                <NextStepCard
+                                                  key={nextStep.itemId}
+                                                  active={nextStep}
+                                                  onSubmit={replyFromCard}
+                                                  onDismiss={itemId => saveDismissedAsyncQuestion(sessionId, itemId)}
+                                                />
+                                              )}
+                                          </Leaving>
+                                        </>
+                                      }
+                                      divider={
+                                        branchStart ? { beforeItemId: branchStart, node: <BranchStartDivider /> } : null
+                                      }
+                                      header={
+                                        forkedFrom &&
+                                        !record?.branch && (
+                                          <button
+                                            type="button"
+                                            data-forked-from
+                                            onClick={() => paneActions.open(forkedFrom.sessionId)}
+                                            className="conversation-message press inline-flex items-center gap-1.5 self-start rounded-md px-1.5 py-0.5 text-meta text-fg-muted hover:bg-hover hover:text-fg"
+                                          >
+                                            <GitBranch size={12} strokeWidth={1.75} />
+                                            {tr('fork.from', { title: forkedFrom.title })}
+                                          </button>
+                                        )
+                                      }
+                                    />
+                                  </TranscriptProjection>
+                                </RunCommandContext.Provider>
+                              </ApprovalWaitContext.Provider>
+                            </MessageActionsContext.Provider>
+                          </CheckpointsContext.Provider>
+                        </ImageSessionContext.Provider>
+                        {find !== null && (
+                          <ConversationFind
+                            root={mainRef}
+                            focusToken={find}
+                            onClose={() => setFind(null)}
+                            folded={folded}
+                          />
+                        )}
+                        <TranscriptMenu
+                          root={body}
+                          composerKey={composerDraftKey(draftKey, composer)}
+                          cwd={snapshot?.record.cwd ?? null}
+                          items={snapshot?.items}
+                          onFind={() => setFind(n => (n ?? 0) + 1)}
+                          commentOn={turnComments ? itemId => commentOn(turnComments, itemId) : null}
+                          onExportTurn={sessionId ? itemId => openExport({ sessionId, itemId }) : null}
+                          onAskSide={branch.sideChat ? text => openSide(text, true) : null}
+                          sideDisabled={branch.sideChat?.disabledReason ?? null}
+                        />
+                      </div>
+                      <ComposerArea>
+                        {kept.length > 0 && (
+                          <KeptAgentsStrip
+                            count={kept.length}
+                            onView={() => {
+                              setTrace(null)
+                              fullProgress.reveal()
+                              setExpandToken(n => n + 1)
+                              if (fullProgress.agents.length === 0) openTrace()
+                            }}
+                            onStopAll={() =>
+                              void stopAgents(
+                                sessionId,
+                                kept.map(k => k.id),
+                              )
                             }
                           />
-                        </div>
-                      </div>
-                    )}
-                    {/* 对话里的图片不带数据，按会话 id 按需取原图（attachments/imageSource.ts） */}
-                    <ImageSessionContext.Provider value={sessionId}>
-                      <CheckpointsContext.Provider value={checkpoints}>
-                        <MessageActionsContext.Provider value={branch.messageActions}>
-                          <ApprovalWaitContext.Provider value={approvalWait}>
-                            <RunCommandContext.Provider value={runCommand}>
-                              <TranscriptProjection snapshot={snapshot}>
-                              <LiveTranscript
-                                snapshot={snapshot}
-                                footer={
-                                  // shortcut: 规格写在最后一轮的过程上方，这里放在对话末尾（离输入框近，不用改分块），有人觉得不明显再挪
-                                  <>
-                                    {thinkingNote}
-                                    {inlinePlan && <InlinePlan plan={inlinePlan} working={fullProgress.working} />}
-                                    {/* 「下一步」框跟着对话走，在最后一轮的后面（docs/ui/next-step.md）；回答后收起（motion-v2.md §5） */}
-                                    <Leaving>
-                                      {nextStep && !activeAsyncQuestion && sessionId && !snapshot?.pending.length && (
-                                        <NextStepCard
-                                          key={nextStep.itemId}
-                                          active={nextStep}
-                                          onSubmit={replyFromCard}
-                                          onDismiss={itemId => saveDismissedAsyncQuestion(sessionId, itemId)}
-                                        />
-                                      )}
-                                    </Leaving>
-                                  </>
-                                }
-                                divider={
-                                  branchStart ? { beforeItemId: branchStart, node: <BranchStartDivider /> } : null
-                                }
-                                header={
-                                  forkedFrom &&
-                                  !record?.branch && (
-                                    <button
-                                      type="button"
-                                      data-forked-from
-                                      onClick={() => paneActions.open(forkedFrom.sessionId)}
-                                      className="conversation-message press inline-flex items-center gap-1.5 self-start rounded-md px-1.5 py-0.5 text-meta text-fg-muted hover:bg-hover hover:text-fg"
-                                    >
-                                      <GitBranch size={12} strokeWidth={1.75} />
-                                      {tr('fork.from', { title: forkedFrom.title })}
-                                    </button>
-                                  )
-                                }
-                              />
-                              </TranscriptProjection>
-                            </RunCommandContext.Provider>
-                          </ApprovalWaitContext.Provider>
-                        </MessageActionsContext.Provider>
-                      </CheckpointsContext.Provider>
-                    </ImageSessionContext.Provider>
-                    {find !== null && (
-                      <ConversationFind
-                        root={mainRef}
-                        focusToken={find}
-                        onClose={() => setFind(null)}
-                        folded={folded}
-                      />
-                    )}
-                    <TranscriptMenu
-                      root={body}
-                      composerKey={composerDraftKey(draftKey, composer)}
-                      cwd={snapshot?.record.cwd ?? null}
-                      items={snapshot?.items}
-                      onFind={() => setFind(n => (n ?? 0) + 1)}
-                      commentOn={turnComments ? itemId => commentOn(turnComments, itemId) : null}
-                      onExportTurn={sessionId ? itemId => openExport({ sessionId, itemId }) : null}
-                      onAskSide={branch.sideChat ? text => openSide(text, true) : null}
-                      sideDisabled={branch.sideChat?.disabledReason ?? null}
-                    />
-                  </div>
-                  <ComposerArea>
-                    {kept.length > 0 && (
-                      <KeptAgentsStrip
-                        count={kept.length}
-                        onView={() => {
-                          setTrace(null)
-                          fullProgress.reveal()
-                          setExpandToken(n => n + 1)
-                          if (fullProgress.agents.length === 0) openTrace()
-                        }}
-                        onStopAll={() =>
-                          void stopAgents(
-                            sessionId,
-                            kept.map(k => k.id),
-                          )
-                        }
-                      />
-                    )}
-                    <RetryStatus sessionId={sessionId} retry={snapshot?.retry} />
-                    <ReconnectStatus sessionId={sessionId} queue={snapshot?.queue} paused={!!snapshot?.queuePaused} />
-                    <RateLimitCard
-                      sessionId={sessionId}
-                      queue={snapshot?.queue}
-                      paused={!!snapshot?.queuePaused}
-                      engine={snapshot?.record.engine}
-                    />
-                    {snapshot && (
-                      <ApprovalStack
-                        key={`approvals:${sessionId}`}
-                        sessionId={sessionId}
-                        pending={snapshot.pending}
-                        cwd={snapshot.record.cwd ?? null}
-                        bounds={mainRef}
-                        onAnswer={(req, d) =>
-                          bridge ? bridge.answer(sessionId, req.requestId, d) : demoAnswer(sessionId, req.requestId, d)
-                        }
-                        onEscape={() => focusComposer(composerDraftKey(draftKey, composer))}
-                        planActions={planActions}
-                      />
-                    )}
-                    <Leaving>
-                      {activeAsyncQuestion && sessionId && !snapshot?.pending.length && (
-                        <AsyncQuestionCard
-                          key={activeAsyncQuestion.itemId}
-                          active={activeAsyncQuestion}
-                          bounds={mainRef}
-                          onSubmit={replyFromCard}
-                          onDismiss={itemId => {
-                            saveDismissedAsyncQuestion(sessionId, itemId)
-                          }}
-                          onEscape={() => focusComposer(composerDraftKey(draftKey, composer))}
+                        )}
+                        <RetryStatus sessionId={sessionId} retry={snapshot?.retry} />
+                        <ReconnectStatus
+                          sessionId={sessionId}
+                          queue={snapshot?.queue}
+                          paused={!!snapshot?.queuePaused}
                         />
-                      )}
-                    </Leaving>
-                    {branch.undo && (
-                      <RewindUndoBar done={branch.undo} onUndo={branch.undoRewind} onDismiss={branch.dismissUndo} />
-                    )}
-                    <ReviewCommentsBar
-                      count={review.comments.length}
-                      onClear={() => clearReviewComments(sessionId)}
-                      onHandoff={async () => {
-                        const queued = !!snapshot && (snapshot.state !== 'idle' || snapshot.queue.length > 0)
-                        if (composer) await composer.submit(reviewMessage(review.comments))
-                        clearReviewComments(sessionId)
-                        return queued ? 'queued' : 'started'
-                      }}
-                    />
-                    {record?.pendingMerge && !readOnly && (
-                      <PendingMergeBar sessionId={sessionId} pending={record.pendingMerge} />
-                    )}
-                    {readOnly ? (
-                      <BranchReadOnlyBar />
-                    ) : (
-                      <Composer
+                        <RateLimitCard
+                          sessionId={sessionId}
+                          queue={snapshot?.queue}
+                          paused={!!snapshot?.queuePaused}
+                          engine={snapshot?.record.engine}
+                        />
+                        {snapshot && (
+                          <ApprovalStack
+                            key={`approvals:${sessionId}`}
+                            sessionId={sessionId}
+                            pending={snapshot.pending}
+                            cwd={snapshot.record.cwd ?? null}
+                            bounds={mainRef}
+                            onAnswer={(req, d) =>
+                              bridge
+                                ? bridge.answer(sessionId, req.requestId, d)
+                                : demoAnswer(sessionId, req.requestId, d)
+                            }
+                            onEscape={() => focusComposer(composerDraftKey(draftKey, composer))}
+                            planActions={planActions}
+                          />
+                        )}
+                        <Leaving>
+                          {activeAsyncQuestion && sessionId && !snapshot?.pending.length && (
+                            <AsyncQuestionCard
+                              key={activeAsyncQuestion.itemId}
+                              active={activeAsyncQuestion}
+                              bounds={mainRef}
+                              onSubmit={replyFromCard}
+                              onDismiss={itemId => {
+                                saveDismissedAsyncQuestion(sessionId, itemId)
+                              }}
+                              onEscape={() => focusComposer(composerDraftKey(draftKey, composer))}
+                            />
+                          )}
+                        </Leaving>
+                        {branch.undo && (
+                          <RewindUndoBar done={branch.undo} onUndo={branch.undoRewind} onDismiss={branch.dismissUndo} />
+                        )}
+                        <ReviewCommentsBar
+                          count={review.comments.length}
+                          onClear={() => clearReviewComments(sessionId)}
+                          onHandoff={async () => {
+                            const queued = !!snapshot && (snapshot.state !== 'idle' || snapshot.queue.length > 0)
+                            if (composer) await composer.submit(reviewMessage(review.comments))
+                            clearReviewComments(sessionId)
+                            return queued ? 'queued' : 'started'
+                          }}
+                        />
+                        {record?.pendingMerge && !readOnly && (
+                          <PendingMergeBar sessionId={sessionId} pending={record.pendingMerge} />
+                        )}
+                        {readOnly ? (
+                          <BranchReadOnlyBar />
+                        ) : (
+                          <Composer
+                            key={sessionId}
+                            live={composer}
+                            demoQueue={demoQueue}
+                            status={status}
+                            draftKey={draftKey}
+                            autoFocus
+                            onSideQuestion={
+                              branch.sideChat
+                                ? q => {
+                                    const refused = sideRefusal(sessionId, branch.sideChat!.disabledReason)
+                                    if (!refused) openSide(q)
+                                    return refused
+                                  }
+                                : undefined
+                            }
+                            onOpenSide={sideAvailable ? () => openSide() : undefined}
+                            statusExtra={
+                              <>
+                                {snapshot && (
+                                  <RunPills
+                                    projectId={snapshot.record.projectId}
+                                    cwd={snapshot.record.cwd}
+                                    panelOpen={panelOpen}
+                                    browserRef={pillRef}
+                                  />
+                                )}
+                                {composerTools.shown.map(tool => (
+                                  <Fragment key={tool}>{toolNodes[tool]}</Fragment>
+                                ))}
+                                {codexTodo && (
+                                  <button
+                                    type="button"
+                                    className="press inline-flex items-center rounded px-1 hover:bg-hover hover:text-fg"
+                                    aria-label={tr('projectTools.tasksTitle')}
+                                    title={tr('projectTools.tasksTitle')}
+                                    onClick={() => openRightTab('tasks')}
+                                  >
+                                    <ListTodo size={14} />
+                                  </button>
+                                )}
+                              </>
+                            }
+                          />
+                        )}
+                      </ComposerArea>
+                    </div>
+                    {appMode !== 'code' && (
+                      <ConversationInfoRail
                         key={sessionId}
-                        live={composer}
-                        demoQueue={demoQueue}
-                        status={status}
-                        draftKey={draftKey}
-                        autoFocus
-                        onSideQuestion={
-                          branch.sideChat
-                            ? q => {
-                                const refused = sideRefusal(sessionId, branch.sideChat!.disabledReason)
-                                if (!refused) openSide(q)
-                                return refused
-                              }
-                            : undefined
-                        }
-                        onOpenSide={sideAvailable ? () => openSide() : undefined}
-                        statusExtra={
-                          <>
-                            {snapshot && (
-                              <RunPills
-                                projectId={snapshot.record.projectId}
-                                cwd={snapshot.record.cwd}
-                                panelOpen={panelOpen}
-                                browserRef={pillRef}
-                              />
-                            )}
-                            {composerTools.shown.map(tool => (
-                              <Fragment key={tool}>{toolNodes[tool]}</Fragment>
-                            ))}
-                            {codexTodo && (
-                              <button
-                                type="button"
-                                className="press inline-flex items-center rounded px-1 hover:bg-hover hover:text-fg"
-                                aria-label={tr('projectTools.tasksTitle')}
-                                title={tr('projectTools.tasksTitle')}
-                                onClick={() => openRightTab('tasks')}
-                              >
-                                <ListTodo size={14} />
-                              </button>
-                            )}
-                          </>
-                        }
+                        sessionId={sessionId}
+                        projectId={record?.projectId}
+                        open={showInfo}
+                        active={showInfo && active !== false}
+                        progressSlot={bindOverviewSlot}
+                        onClose={closeInfo}
                       />
                     )}
-                  </ComposerArea>
+                  </div>
                   {checkpoints && <CheckpointWarmup sessionId={sessionId} draftKey={composerKey} />}
                   {checkpoints && snapshot && checkpointOpen && (
                     <CheckpointPanel

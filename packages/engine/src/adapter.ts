@@ -54,6 +54,8 @@ export interface SessionContext {
   maxRetries?: number | null
   /** 当前的会话记录（cwd、设置、引擎会话 id 都从这里取最新值） */
   record(): SessionRecord
+  /** Private engine-store path, bound to this PixelSky session. No repository writes. */
+  codexTeamFile?(scope: string): string
   /**
    * 条目、审批、用量、一轮结束等事件。
    * 适配器不发 status / record 事件：运行状态和会话记录由 EngineHost 维护。
@@ -61,8 +63,12 @@ export interface SessionContext {
   emit(event: EngineEvent): void
   /** 宿主里这个会话当前的智能体追踪（运行时快照）：引擎新开会话连接时拿来接着更新，不用再读一遍磁盘 */
   runs?(): AgentRuns
+  /** Current public transcript; only requested on an actual Agnes dispatch. */
+  items?(): readonly Item[]
   /** 引擎分配（或确认）了自己的会话 id */
   setEngineSessionId(id: string): void
+  /** Rename only the session bound to this adapter. */
+  renameSession?(title: string): SessionRecord
   /**
    * 引擎自己改了权限模式（例如计划模式下用户同意了计划）。chosen：这是用户在审批里明确选的（Codex 的「全部放行」），
    * 不是引擎批准计划后自己退回的档，宿主不换成进计划前那档（docs/ui/plan-mode-split.md §7）
@@ -116,6 +122,7 @@ export interface EngineSession {
     seed?: ChatSeed,
     handoffImages?: ImageAttachment[],
     files?: FileAttachment[],
+    aoskReadOnly?: true,
   ): void
   /** 用户发了新的一轮，send 之前调（断线重连自动发的「继续」不调）；清单按轮次的引擎才实现 */
   newRound?(): void

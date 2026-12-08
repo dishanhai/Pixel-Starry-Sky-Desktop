@@ -222,3 +222,65 @@
   border-left: none;
   gap: 2px;
 }
+
+/* Motion changes only opacity/translate; the conversation takes its new width once. */
+[data-conversation-info],
+[data-change-pill-popover] {
+  opacity: 0;
+  translate: var(--conversation-motion-x, 0) var(--conversation-motion-y, 0);
+  transition:
+    opacity var(--dur-collapse) var(--ease-out),
+    translate var(--dur-collapse) var(--ease-out);
+}
+[data-conversation-info] {
+  --conversation-motion-x: 8px;
+}
+[data-change-pill-popover] {
+  --conversation-motion-y: 5px;
+}
+:is([data-conversation-info], [data-change-pill-popover])[data-motion-open] {
+  opacity: 1;
+  translate: 0 0;
+  transition-duration: var(--dur-expand);
+}
+[data-change-pill-popover][data-motion-open] {
+  transition-duration: var(--dur-base);
+}
+@starting-style {
+  :is([data-conversation-info], [data-change-pill-popover])[data-motion-open] {
+    opacity: 0;
+    translate: var(--conversation-motion-x, 0) var(--conversation-motion-y, 0);
+  }
+}
+[data-conversation-info]:not([data-motion-open]) {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 15;
+}
+@container conversation (width < 760px) {
+  [data-conversation-info] {
+    --conversation-motion-x: 0;
+    --conversation-motion-y: -5px;
+  }
+  [data-conversation-info]:not([data-motion-open]) {
+    bottom: auto;
+  }
+}
+:root[data-motion='off'] :is([data-conversation-info], [data-change-pill-popover]) {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-motion='system'] :is([data-conversation-info], [data-change-pill-popover]) {
+    transition: none;
+  }
+}
+
+@starting-style {
+  :is([data-running-changes-disclosure], [data-overview-disclosure])[data-open] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+[data-conversation-changes] .disclosure-chevron[data-open] {
+  transform: rotate(180deg);
+}

@@ -45,7 +45,7 @@ const generatedImage = (item: Item): boolean =>
   item.kind === 'tool' && (item.name === 'imageGeneration' || item.name === 'cloudImage')
 
 function alwaysVisible(item: Item, box: boolean): boolean {
-  if (item.kind === 'user' || item.kind === 'turn_stats' || item.kind === 'compaction') return true
+  if (item.kind === 'user' || item.kind === 'turn_stats' || item.kind === 'compaction' || item.kind === 'aosk') return true
   if (generatedImage(item)) return true
   if (box && isSubagentBox(item)) return true
   return item.kind === 'notice' && item.level !== 'info'

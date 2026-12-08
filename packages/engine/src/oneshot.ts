@@ -5,8 +5,11 @@
 export interface OneShotRequest {
   prompt: string
   model: string | null
+  effort?: 'low' | 'medium' | 'high'
+  onPublicResponse?: () => void
   requireEphemeral?: true
   advisorModelIds?: readonly string[]
+  advisorEffort?: import('@pixelsky/protocol').Effort
 }
 
 export interface OneShotUsage {

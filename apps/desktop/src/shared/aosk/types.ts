@@ -57,7 +57,7 @@ export interface Stage {
   resources?: string[]
   execution?: ExecutionRoute
   /** An independently produced report tied to this attempt's native evidence. */
-  review?: { model: string; reportId: string; evidence: string[] }
+  review?: { model: string | null; callId?: string; reportId: string; evidence: string[] }
   requireReview?: boolean
 }
 export interface AuditEvent {
@@ -120,7 +120,7 @@ export type Command =
   | { type: 'dispatchRejected'; stageId: string }
   | { type: 'finish'; stageId: string; turnId: string; outcome: TurnOutcome; evidence: string[]; tokens?: number }
   | { type: 'verify'; stageId: string; evidence: string[] }
-  | { type: 'reviewReceipt'; stageId: string; model: string; reportId: string; evidence: string[] }
+  | { type: 'reviewReceipt'; stageId: string; model: string | null; callId: string; reportId: string; evidence: string[] }
   | { type: 'restore'; checkpointId: string }
   | { type: 'replan'; goal: string }
   | { type: 'adoptPlan'; titles: string[] }

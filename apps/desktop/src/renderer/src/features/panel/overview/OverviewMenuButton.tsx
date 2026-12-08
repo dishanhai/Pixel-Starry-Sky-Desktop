@@ -1,7 +1,7 @@
 // 标签栏上概况的两个按钮：全部折叠 / 展开，滑杆图标选显示哪些分组
 import { useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronsDownUp, ChevronsUpDown, GripVertical, Pin, SlidersHorizontal } from 'lucide-react'
-import { IconButton, Popover, Switch } from '@/ui'
+import { IconButton, Popover, Select, Switch } from '@/ui'
 import { useI18n } from '@/i18n/I18nProvider'
 import { tr } from '@/i18n/core'
 import { FOLDABLE_IDS, OVERVIEW_SECTIONS } from './OverviewPanel'
@@ -58,50 +58,38 @@ export function OverviewMenuButton() {
         className="w-[278px] max-w-[calc(100vw-1rem)] p-1.5"
       >
         <div className="px-1.5 pt-0.5 pb-1 text-meta text-fg-muted">{tr('overview.menuTitle')}</div>
-        <select
-          aria-label={tr('overview.inspectorLayoutScope')}
+        <Select<OverviewScopeMode>
+          label={tr('overview.inspectorLayoutScope')}
           value={
             (scope.value === 'project' && !scope.context.project) ||
             (scope.value === 'session' && !scope.context.session)
               ? 'global'
               : scope.value
           }
-          onChange={event => scope.setValue(event.target.value as OverviewScopeMode)}
-          className="mb-1 w-full rounded-md bg-ov-chip px-2 py-1 text-meta text-fg"
-        >
-          <option value="global">{tr('overview.inspectorLayoutGlobal')}</option>
-          <option value="project" disabled={!scope.context.project}>
-            {tr('overview.inspectorLayoutProject')}
-          </option>
-          <option value="session" disabled={!scope.context.session}>
-            {tr('overview.inspectorLayoutSession')}
-          </option>
-        </select>
+          onChange={scope.setValue}
+          className="mb-1 w-full"
+          options={[
+            { value: 'global', label: tr('overview.inspectorLayoutGlobal') },
+            { value: 'project', label: tr('overview.inspectorLayoutProject'), disabled: !scope.context.project },
+            { value: 'session', label: tr('overview.inspectorLayoutSession'), disabled: !scope.context.session },
+          ]}
+        />
         <div className="mb-1 grid grid-cols-2 gap-1">
-          <select
-            aria-label={tr('overview.inspectorLayoutPreset')}
+          <Select<InspectorLayout>
+            label={tr('overview.inspectorLayoutPreset')}
             value={prefs.layout ?? 'default'}
-            onChange={event => overviewPrefs.setLayout(event.target.value as InspectorLayout)}
-            className="min-w-0 rounded-md bg-ov-chip px-1 py-1 text-meta text-fg"
-          >
-            {(Object.keys(INSPECTOR_LAYOUTS) as InspectorLayout[]).map(value => (
-              <option key={value} value={value}>
-                {tr(`overview.inspectorPreset.${value}`)}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label={tr('overview.inspectorLayoutDensity')}
+            onChange={overviewPrefs.setLayout}
+            options={(Object.keys(INSPECTOR_LAYOUTS) as InspectorLayout[]).map(value => ({
+              value,
+              label: tr(`overview.inspectorPreset.${value}`),
+            }))}
+          />
+          <Select<InspectorDensity>
+            label={tr('overview.inspectorLayoutDensity')}
             value={prefs.density ?? 'standard'}
-            onChange={event => overviewPrefs.setDensity(event.target.value as InspectorDensity)}
-            className="min-w-0 rounded-md bg-ov-chip px-1 py-1 text-meta text-fg"
-          >
-            {INSPECTOR_DENSITIES.map(value => (
-              <option key={value} value={value}>
-                {tr(`overview.inspectorDensity.${value}`)}
-              </option>
-            ))}
-          </select>
+            onChange={overviewPrefs.setDensity}
+            options={INSPECTOR_DENSITIES.map(value => ({ value, label: tr(`overview.inspectorDensity.${value}`) }))}
+          />
         </div>
         <input
           aria-label={tr('overview.inspectorSearch')}

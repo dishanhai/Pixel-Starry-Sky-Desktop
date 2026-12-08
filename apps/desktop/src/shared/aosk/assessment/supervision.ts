@@ -2,22 +2,26 @@ import type { Item } from '@pixelsky/protocol'
 import type { AoskEntry, AoskModelRequest, AoskModelResult } from '../../types/ai'
 import { transition } from '..'
 import { aiMessages } from '../../i18n/aiMessages'
-import type { MonitorRecord, Report } from './record'
-import { isProtectedWrite, outsideWorkspace, publicEvidence } from './evidence'
+import { reportModelFields, type MonitorRecord, type Report } from './record'
+import { publicEvidence, writeRisk } from './evidence'
+import { isProtectedWrite, type WriteObservations, type WriteObservation } from './write-observation'
 import { exactChecks, acceptedReceipts, reviewEvidence } from './acceptance'
+import { observeReport } from './incidents'
 
 const TEST_COMMAND =
   /(?:^|\s)(?:vitest|jest|pytest|go\s+test|cargo\s+test|(?:npm|pnpm|yarn|gradlew(?:\.bat)?|mvn(?:w)?)\s+(?:run\s+)?(?:[\w:.-]*test[\w:.-]*|check))\b/i
 const PASS =
   /(?:all (?:\d+ )?tests (?:have )?pass(?:ed)?\b|全部测试(?:均|已)?通过|所有测试(?:均|已)?通过|测试全部通过)/i
 const NEGATED = /\b(?:not|never|if|unless|would|should|until|claimed)\b|并非|并未|如果|尚未|不能|声称|目标是/i
+// Machine-checkable stdout or exit codes do not attest a requested model, or independence of two models.
+const MODEL_IDENTITY = /(?:实际(?:执行|运行|使用)?|实跑)(?:的)?(?:模型|型号)|(?:不同|独立)(?:的)?(?:模型|型号)|模型(?:身份|独立性)|(?:actual|executing|different|distinct|independent)\s+models?\b|model (?:identity|independence)\b/i
 
 /** Compare a completed assistant claim only with command receipts in the same visible turn. */
 export function ruleFindings(
   items: readonly Item[],
   increment: ReadonlySet<string>,
   language: 'zh' | 'en' = 'zh',
-  roots: readonly string[] = [],
+  writes: WriteObservations = {},
 ): AoskEntry[] {
   let lastCheck: Extract<Item, { kind: 'command' }> | undefined
   const failures = new Map<string, string[]>()
@@ -29,14 +33,24 @@ export function ruleFindings(
       continue
     }
     if (item.kind === 'file_change' && item.status === 'completed' && increment.has(item.id)) {
-      const paths = [...new Set(item.changes.filter(c => isProtectedWrite(c.path) || outsideWorkspace(c.path, roots))
-        .map(c => c.path))].slice(0, 4)
-      if (paths.length) findings.push({
-        kind: 'risk', origin: 'record', confidence: 1, evidenceIds: [item.id],
-        text: aiMessages['aoskRoute.protectedWrite'][language].replace('{paths}', () => paths.join(', ').slice(0, 360)),
-        finding: { category: 'unexpected_write', severity: 'high', impact: '',
-          recommendation: aiMessages['aoskRoute.verifyWriteScope'][language], needsUser: false },
-      })
+      const targets = writes[item.id] ?? item.changes.filter(change => isProtectedWrite(change.path)).map(
+        (change): WriteObservation => ({
+          reported: change.path, display: change.path, operation: change.kind,
+          scope: 'unresolved', permission: 'unknown', sensitive: true,
+        }),
+      )
+      for (const target of targets) {
+        const reason = writeRisk(target)
+        if (!reason) continue
+        const urgent = reason === 'protected' || reason === 'outside'
+        findings.push({
+          kind: urgent ? 'risk' : 'pending', origin: 'record', confidence: 1, evidenceIds: [item.id],
+          write: target,
+          text: aiMessages[`aoskRoute.write.${reason}`][language].replace('{path}', () => target.display),
+          finding: { category: 'unexpected_write', severity: urgent ? 'high' : 'low', impact: '',
+            recommendation: urgent ? aiMessages['aoskRoute.verifyWriteScope'][language] : '', needsUser: false },
+        })
+      }
     }
     if (
       item.kind === 'command' &&
@@ -100,7 +114,8 @@ type Call = (
 interface Assessment {
   input: Parameters<Call>[0]
   rulesOnly?: boolean
-  roots?: readonly string[]
+  routeUnavailable?: boolean
+  writes?: WriteObservations
   signal: AbortSignal
   call: Call
   items: readonly Item[]
@@ -118,24 +133,29 @@ export async function supervisedAssessment({
   current,
   write,
   rulesOnly,
-  roots,
+  routeUnavailable,
+  writes,
 }: Assessment): Promise<void> {
   const { role, goal, evidence } = input
   const currentUser = items.findLast(i => i.kind === 'user' && i.mode !== 'guidance')
   const reportScope = { taskId: scope, userItemId: currentUser?.id, planRevision: current().task?.revision }
   const last = evidence.at(-1)?.id
   const rules =
-    role === 'supervise' ? ruleFindings(items.slice(-256), new Set(evidence.map(e => e.id)), input.language, roots) : []
+    role === 'supervise' ? ruleFindings(items, new Set(evidence.map(e => e.id)), input.language, writes) : []
   const active = () =>
     !signal.aborted &&
     (current().task?.id ?? 'session') === scope &&
     (!current().task || (current().task?.spec.goal === goal && current().task?.revision === reportScope.planRevision))
-  const store = (r: MonitorRecord, row: Report, advance = false): MonitorRecord => ({
-    ...r,
-    reports: [...r.reports, { ...row, ...reportScope }].slice(-128),
-    seen: advance && last && (role === 'supervise' || role === 'distill') ? { ...r.seen, [role]: last } : r.seen,
-  })
-  async function recordFailure(failedRole: AoskModelRequest['role'], problem: string) {
+  const store = (r: MonitorRecord, row: Report, advance = false): MonitorRecord => {
+    const report = { ...row, ...reportScope }
+    return {
+      ...r,
+      reports: [...r.reports, report].slice(-128),
+      incidents: observeReport(r.incidents ?? [], report),
+      seen: advance && last && (role === 'supervise' || role === 'distill') ? { ...r.seen, [role]: last } : r.seen,
+    }
+  }
+  async function recordFailure(failedRole: AoskModelRequest['role'], problem: string, issue?: Report['issue']) {
     if (!active()) return
     const at = Date.now()
     await write(r =>
@@ -144,6 +164,7 @@ export async function supervisedAssessment({
         {
           id: crypto.randomUUID(),
           role: failedRole,
+          issue,
           goal,
           at,
           model: aiMessages['aoskRoute.modelUnknown'][input.language],
@@ -153,20 +174,23 @@ export async function supervisedAssessment({
               kind: 'failure',
               origin: 'record',
               confidence: 1,
-              text: aiMessages['aoskRoute.callFailed'][input.language].replace('{reason}', problem),
+              text: issue === 'route_unavailable' ? aiMessages['aoskRoute.selectModel'][input.language]
+                : aiMessages['aoskRoute.callFailed'][input.language].replace('{reason}', problem),
               evidenceIds: last ? [last] : ['goal'],
             },
           ],
         },
-        true,
       ),
     )
   }
   const hardBudget = current().task?.budget != null
-  if (rules.length && active()) {
-    await write(r =>
-      store(r, { id: crypto.randomUUID(), role, goal, at: Date.now(), model: 'L0', usage: null, entries: rules }, true),
-    )
+  if (role === 'supervise' && evidence.length && active()) {
+    const at = Date.now()
+    await write(r => {
+      const checked = { ...r, lastRuleCheck: { at, evidenceCount: evidence.length, findingCount: rules.length } }
+      return rules.length ? store(checked, { id: crypto.randomUUID(), role, goal, at, model: 'L0', usage: null, entries: rules },
+        rulesOnly || hardBudget) : checked
+    })
   }
   if (hardBudget || rulesOnly) {
     if (role === 'supervise' && !rules.length && last)
@@ -175,6 +199,10 @@ export async function supervisedAssessment({
     return
   }
   if (signal.aborted) return
+  if (routeUnavailable) {
+    await recordFailure(role, 'model', 'route_unavailable')
+    return
+  }
   const initialTask = current().task
   const initialStage =
     role === 'review' ? initialTask?.stages.find(s => s.state === 'awaiting_verification') : undefined
@@ -223,7 +251,8 @@ export async function supervisedAssessment({
     role,
     goal,
     at: Date.now(),
-    model: out.model,
+    ...reportModelFields(out),
+    ...(role === 'review' && MODEL_IDENTITY.test(goal) ? { identityReviewRequired: true as const } : {}),
     stageId: stage?.id,
     engine: items.findLast(i => i.kind === 'user')?.engine,
     entries: out.entries,
@@ -241,13 +270,14 @@ export async function supervisedAssessment({
       .filter(id => stage?.evidence.includes(id))
     const adverse = out.entries.some(e => ['risk', 'failure', 'pending'].includes(e.kind))
     let task =
-      r.task && stage && refs.length && !adverse
+      r.task && stage && refs.length && !adverse && report.callId
         ? transition(
             r.task,
             {
               type: 'reviewReceipt',
               stageId: stage.id,
-              model: out.model,
+              model: report.reportedModel ?? null,
+              callId: report.callId,
               reportId: report.id,
               evidence: [...new Set(refs)],
             },
@@ -257,6 +287,7 @@ export async function supervisedAssessment({
     if (
       task &&
       task.mode === 'automatic' &&
+      !report.identityReviewRequired &&
       task.state === 'awaiting_verification' &&
       task.revision === initialTask?.revision &&
       stage?.id &&
@@ -298,7 +329,7 @@ export async function supervisedAssessment({
   const packet = items
     .slice(-256)
     .filter(i => citations.has(i.id))
-    .flatMap(i => publicEvidence(i) ?? [])
+    .flatMap(i => publicEvidence(i, writes) ?? [])
     .slice(-18) as AoskModelRequest['evidence']
   const handoffIds = new Map<string, string[]>()
   for (const [i, finding] of risks.slice(0, 4).entries()) {
@@ -332,7 +363,7 @@ export async function supervisedAssessment({
         role: 'judge',
         goal,
         at: Date.now(),
-        model: judged.model,
+        ...reportModelFields(judged),
         usage: judged.usage,
         entries: judged.entries.map(e => ({
           ...e,

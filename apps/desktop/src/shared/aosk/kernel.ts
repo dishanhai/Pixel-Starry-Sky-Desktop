@@ -1,4 +1,4 @@
-import { plan, planCandidates, planVersion, specification } from './planning'
+import { plan, planCandidates, planVersion, specification, stageAcceptance } from './planning'
 import { editStages } from './editPlan'
 import type { Command, CreateTask, Stage, Task, TaskState } from './types'
 
@@ -142,12 +142,12 @@ export function transition(task: Task, command: Command, now: number): Task {
       if (
         stage?.state === 'awaiting_verification' &&
         command.reportId &&
-        command.model &&
+        command.callId?.trim() &&
         command.evidence.length &&
         command.evidence.every(ref => stage.evidence.includes(ref)) &&
         stage.review?.reportId !== command.reportId
       )
-        updateStage(stage, { review: { model: command.model, reportId: command.reportId, evidence: command.evidence } })
+        updateStage(stage, { review: { model: command.model, callId: command.callId, reportId: command.reportId, evidence: command.evidence } })
       break
     case 'verify':
       if (
@@ -213,11 +213,12 @@ export function transition(task: Task, command: Command, now: number): Task {
       if (task.stages.some(s => s.execution || s.resources?.length || s.priority)) break
       const revision = task.revision + 1
       const reviewed = task.stages.some(s => s.requireReview)
+      const acceptance = stageAcceptance(task.spec, titles)
       const stages: Stage[] = titles.map((title, i) => ({
         id: `p${revision}-s${i + 1}`,
         title,
         dependsOn: i ? [`p${revision}-s${i}`] : [],
-        acceptance: task.spec.acceptance.length ? [...task.spec.acceptance] : [title],
+        acceptance: acceptance[i],
         state: 'pending',
         attempt: 0,
         turnId: null,

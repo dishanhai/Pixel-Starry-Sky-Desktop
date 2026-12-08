@@ -87,6 +87,9 @@ export class HostTurn {
       if (plan.kind === 'fail') throw new Error(plan.error)
       const resume = plan.kind === 'resume'
       let record = { ...rt.snapshot.record, ...settings }
+      if (item.aoskReadOnly && (record.engine !== 'codex' || rt.snapshot.record.engine !== 'codex' ||
+          record.permissionMode !== 'plan' || rt.snapshot.goal?.status === 'active'))
+        throw new Error('AOSK read-only permission or goal changed before delivery')
       const adapter = ctx.adapters[record.engine]
       if (!adapter) throw new Error('这个引擎暂不支持')
       const info = await (adapter.infoForSession?.(record) ?? adapter.info())
@@ -179,6 +182,10 @@ export class HostTurn {
         sees,
         plan.kind === 'resend' ? userItemId : undefined,
       )
+      if (item.aoskReadOnly && (rt.execution.engine !== 'codex' || rt.execution.permissionMode !== 'plan'
+        || rt.snapshot.record.engine !== 'codex' || rt.snapshot.record.permissionMode !== 'plan'
+        || rt.snapshot.turnId || rt.snapshot.goal?.status === 'active'))
+        throw new Error('AOSK read-only permission or goal changed before delivery')
       rt.holdCursor = handoff.hold ? turnId : undefined
       rt.activeId = item.id
       rt.turn = {
@@ -208,7 +215,8 @@ export class HostTurn {
           attachments,
           ...(files ? { files } : {}),
           createdAt: plan.kind === 'resend' ? (plan.createdAt ?? Date.now()) : Date.now(),
-          mode: 'normal',
+          mode: item.aoskReadOnly ? 'guidance' : 'normal',
+          ...(item.aoskReadOnly ? { source: 'aosk-correction' as const } : {}),
           turnId,
           engine: record.engine,
           ...(resume ? { reconnect: item.reconnect!.attempt } : {}),
@@ -230,11 +238,13 @@ export class HostTurn {
       m.events.apply(id, { type: 'turn_started', turnId, execution: queueSettings(rt.execution) })
       // 合并回来的分支摘要放在这条消息前面（docs/ui/branch-merge.md §5.2），用户消息条目里仍是原文；发出就清掉。
       // 斜杠命令（/compact 等）要原样交给引擎，前面加东西就不认了：摘要不动，留给下一条普通消息（同 handoff 的 hold）
-      merge = resume || text.trimStart().startsWith('/') ? null : (rt.snapshot.record.pendingMerge ?? null)
+      merge = resume || item.aoskReadOnly || text.trimStart().startsWith('/') ? null : (rt.snapshot.record.pendingMerge ?? null)
       if (merge) m.events.patchRecord(id, { pendingMerge: null })
       const sent = merge ? `${mergeContext(merge)}\n\n${handoff.text}` : handoff.text
       if (!resume) rt.session.newRound?.()
-      if (record.engine === 'dot')
+      if (item.aoskReadOnly)
+        rt.session.send(sent, turnId, userItemId, attachments, handoff.seed, handoff.attachments, undefined, true)
+      else if (record.engine === 'dot')
         rt.session.send(text, turnId, userItemId, attachments, handoff.seed, handoff.attachments, files)
       // 能听音频的引擎：音频不在正文里，文件另交给会话直接发（docs/ui/codex-audio-input.md §1）
       else if (ENGINES[record.engine].caps.audioInput && audioFiles(files).length)
@@ -271,7 +281,7 @@ export class HostTurn {
       })
       rt.snapshot = { ...rt.snapshot, queuePaused: true }
       m.queue.publishQueue(id)
-      m.events.apply(id, { type: 'status', state: 'idle' })
+      if (!item.aoskReadOnly || !rt.snapshot.turnId || started) m.events.apply(id, { type: 'status', state: 'idle' })
     } finally {
       preparedExtensions?.dispose?.()
       rt.pumping = false
@@ -308,6 +318,9 @@ export class HostTurn {
       record: () => ({ ...m.sessions.runtime(id).snapshot.record, ...(m.sessions.runtime(id).execution ?? {}) }),
       emit: e => m.events.onEngineEvent(id, e),
       runs: () => rt.snapshot.runs,
+      codexTeamFile: scope => this.ctx.store.codexTeamFile(id, scope),
+      items: () => rt.snapshot.items,
+      renameSession: title => m.sessions.renameSession(id, title),
       setEngineSessionId: engineSessionId => {
         if (rt.execution) rt.execution.engineSessionId = engineSessionId
         // 当前引擎在 engineSessions 里的 id 一起同步（旧记录没有 engineSessions，等第一轮结束时再建）
@@ -489,6 +502,8 @@ export class HostTurn {
 
   async approveReview(id: string, itemId: string): Promise<void> {
     const rt = this.ctx.runtimes.get(id)
+    if (rt?.snapshot.queue.some(q => q.id === rt.activeId && q.aoskReadOnly))
+      throw new Error('AOSK evidence checks cannot override approvals')
     // 进程回收、应用重启后 Codex 那边的记录没了：不算失败。界面接着发的消息写明了用户同意，审查子代理看得到
     await rt?.session?.approveReview?.(itemId).catch(() => {})
     // 标记记在宿主：每轮都换转换器，隔了几轮它就找不到这个条目了

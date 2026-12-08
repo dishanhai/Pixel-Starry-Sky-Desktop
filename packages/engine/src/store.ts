@@ -213,7 +213,7 @@ function loaded(item: Item): Item | null {
   // docs/ui/ai-commit-codex-warnings-history.md §3
   if (item.kind === 'notice' && item.level !== 'error' && isQuietWarning(item.text)) return null
   // 进程退出、应用关闭时没等到完成的（包括后台子智能体的）
-  if (item.kind !== 'user' && item.kind !== 'notice' && item.kind !== 'turn_stats' && item.status === 'running')
+  if ('status' in item && item.status === 'running')
     return { ...item, status: 'interrupted' }
   return item
 }
@@ -248,6 +248,11 @@ export class Store {
 
   constructor(readonly dir: string) {
     mkdirSync(join(dir, 'sessions'), { recursive: true })
+  }
+
+  codexTeamFile(id: string, scope: string): string {
+    if (!/^[a-f0-9]{64}$/.test(scope)) throw new Error('Invalid team scope')
+    return join(this.sessionDir(id), `team-${scope}.sqlite`)
   }
 
   private sessionDir(id: string): string {

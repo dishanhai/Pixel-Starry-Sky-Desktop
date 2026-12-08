@@ -62,3 +62,13 @@ it('persists the stage pin, tracks it in plan history and rejects invalid serial
   saved.stages[0].execution.effort = 'invented'
   expect(isTask(saved)).toBe(false)
 })
+
+
+it('allows another model in the same authorized gateway without inventing reasoning efforts', () => {
+  const provider = { ...record, provider: { id: 'test' } }
+  const pin = { ...current, channel: 'custom:test', model: 'another', effort: null }
+  const available = [{ id: 'another', efforts: [] }]
+  expect(executionSettings(pin, provider, [], undefined, available)).toMatchObject({ model: 'another', provider: provider.provider })
+  expect(() => executionSettings({ ...pin, effort: 'high' }, provider, [], undefined, available)).toThrow('reasoning effort')
+  expect(() => executionSettings(pin, provider, [])).toThrow('no longer available')
+})

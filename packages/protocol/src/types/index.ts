@@ -55,6 +55,7 @@ export type {
   EngineConfigPatch,
   EngineDefaults,
   EngineInfo,
+  CodexNativeRemoteResult,
   EngineLocalConfig,
   EngineModel,
   EngineStatus,

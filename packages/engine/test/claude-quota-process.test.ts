@@ -385,8 +385,10 @@ describe('Claude 账号额度：临时进程', () => {
     await waitFor(() => controls().includes('get_usage'))
     expect(ownClaudePids.size).toBe(before + 1)
     await adapter.close({ quick: true })
-    expect(ownClaudePids.size).toBe(before)
+    // 快速关闭只发出停止请求；Windows 的原生进程退出回执异步到达。
     expect(await outcome).toMatch(/进程已退出/)
+    await waitFor(() => ownClaudePids.size === before)
+    expect(ownClaudePids.size).toBe(before)
   })
 
   it('读取失败（引擎回错误）：抛出带原因的错误，进程照样关掉', async () => {

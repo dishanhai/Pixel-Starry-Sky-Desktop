@@ -147,6 +147,7 @@ export const SYNC_ENTRIES: readonly SyncEntry[] = [
   storageEntry('desktop.composerAutoHeight', 'display', 'pixelsky.composer-auto-height'),
   storageEntry('desktop.quotaDisplay', 'display', 'pixelsky.quota-display'),
   storageEntry('desktop.replyStats', 'display', 'pixelsky.reply-stats'),
+  storageEntry('desktop.codexChangesDisplay', 'display', 'pixelsky.codex-changes-display'),
   storageEntry('desktop.turnRail', 'display', 'pixelsky.turn-rail'),
   storageEntry('desktop.longConversation', 'display', 'pixelsky.long-conversation'),
   storageEntry('desktop.terminalScrollback', 'display', 'pixelsky.terminal.scrollback'),

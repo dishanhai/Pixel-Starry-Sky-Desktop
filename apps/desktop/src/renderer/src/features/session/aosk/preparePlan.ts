@@ -2,7 +2,7 @@ import type { AoskMemory } from '../../../../../shared/types/aosk-storage'
 import type { AoskModelRequest, AoskModelResult, AoskEvidence } from '../../../../../shared/types/ai'
 import type { SessionSnapshot } from '@pixelsky/protocol'
 import { recentEvidence } from './evidence'
-import type { Report } from './record'
+import { reportModelFields, type Report } from './record'
 
 type Assess = (
   req: Pick<AoskModelRequest, 'role' | 'goal' | 'evidence' | 'language'>,
@@ -34,7 +34,7 @@ export async function preparePlan(
       role,
       goal,
       at: Date.now(),
-      model: out.model,
+      ...reportModelFields(out),
       usage: out.usage,
       entries: out.entries,
     }

@@ -372,6 +372,8 @@ export const catalog = {
     zh: '停止本轮',
     en: 'Stop this turn',
   },
+  'session.runningChanges.agent': { zh: 'Agent · {name}', en: 'Agent · {name}' },
+  'session.runningChanges.mixed': { zh: '混合变更', en: 'Mixed changes' },
   'session.runningChanges.main': { zh: '主智能体', en: 'Main agent' },
   'session.runningChanges.title': { zh: '本轮已改 {n} 个文件', en: 'Files changed this turn: {n}' },
   'session.runningChanges.files': { zh: '{n} 个文件', en: '{n} files' },

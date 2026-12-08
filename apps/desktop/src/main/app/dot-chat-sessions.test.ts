@@ -13,6 +13,60 @@ const native = vi.hoisted(() => ({
 vi.mock('electron', () => ({ nativeImage: native }))
 
 describe('multi-account Dot chats', () => {
+  it('recovers a default account whose startup metadata stayed empty, without rewriting a temporary failure', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dot-offline-start-'))
+    const accounts = { current: 'default', accounts: [], defaultHidden: false }
+    const host = {
+      accounts: vi.fn(async () => accounts),
+      dotSignedIn: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('private credential transport detail'))
+        .mockResolvedValue(true),
+      dotCatalog: vi.fn(async () => [{ id: 'dot', name: 'Nova', threadId: 't', status: 'active' }]),
+    }
+    try {
+      const service = new DotChatSessions(host as unknown as EngineHost, root)
+      expect(await service.catalog(true)).toEqual({
+        eligible: false,
+        retryable: true,
+        entries: [],
+        errors: ['Dot account verification temporarily unavailable'],
+        unread: [],
+      })
+      expect(existsSync(join(root, 'dot-chats.json'))).toBe(false)
+      expect(host.dotCatalog).not.toHaveBeenCalled()
+      const restored = await service.catalog(true)
+      expect(restored).toMatchObject({ eligible: true, entries: [{ account: 'default', id: 'dot' }], errors: [] })
+      expect(restored.retryable).toBeUndefined()
+      expect(host.dotSignedIn.mock.calls).toEqual([['default'], ['default']])
+      expect(host.dotCatalog).toHaveBeenCalledOnce()
+      accounts.defaultHidden = true
+      expect(await service.catalog(true)).toEqual({ eligible: false, entries: [], errors: [], unread: [] })
+      expect(host.dotSignedIn).toHaveBeenCalledTimes(2)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('marks a network failure retryable while a confirmed catalog denial is not', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dot-offline-catalog-'))
+    const host = {
+      accounts: async () => ({ accounts: [{ id: 'account', plan: 'plus' }] }),
+      dotSignedIn: async () => true,
+      dotCatalog: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Dot network request failed'))
+        .mockRejectedValueOnce(new Error('Dot unavailable')),
+    }
+    try {
+      const service = new DotChatSessions(host as unknown as EngineHost, root)
+      expect(await service.catalog(true)).toMatchObject({ eligible: true, retryable: true })
+      expect((await service.catalog(true)).retryable).toBeUndefined()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('loads Plus and Pro, keeps same-name Dots separate, and reopens the saved session', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dot-chats-'))
     const records: SessionRecord[] = []
@@ -67,7 +121,10 @@ describe('multi-account Dot chats', () => {
       await expect(reopened.download(entry.key, 'remote-file')).rejects.toThrow(/not in this conversation/)
       await expect(reopened.fileInfo(entry.key, 'remote-file')).rejects.toThrow(/not in this conversation/)
       await reopened.read(entry.key, {})
-      await expect(reopened.fileInfo(entry.key, 'remote-file')).resolves.toEqual({ name: 'sent.png', mime: 'image/png' })
+      await expect(reopened.fileInfo(entry.key, 'remote-file')).resolves.toEqual({
+        name: 'sent.png',
+        mime: 'image/png',
+      })
       expect(host.dotFileInfo).toHaveBeenCalledWith('pro2', entry, 'remote-file', undefined)
       await expect(reopened.fileInfo(catalog.entries[0].key, 'remote-file')).rejects.toThrow(/not in this conversation/)
       await reopened.download(entry.key, 'remote-file')

@@ -95,6 +95,8 @@ export function channelStateText(channel: ChannelId, state: ChannelState): strin
       return tr('modelChannels.state.signin')
     case 'no-route':
       return tr('modelChannels.state.noRoute')
+    case 'no-models':
+      return tr('modelChannels.opencode.empty')
     case 'auth':
       return tr('modelChannels.state.auth')
     case 'missing':
@@ -116,6 +118,7 @@ export function channelFix(state: ChannelState): ChannelFix | null {
     case 'signin':
       return 'signin'
     case 'no-route':
+    case 'no-models':
       return 'retry'
     case 'auth':
       return 'auth'

@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": "node -e \"require(require('node:path').join(process.env.PLUGIN_ROOT,'hooks','route.cjs')).main()\"",
-            "timeout": 20,
+            "timeout": 36,
             "statusMessage": "Agnes is evaluating the delegated task"
           }
         ]

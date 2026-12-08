@@ -134,6 +134,11 @@ export function CheckSummary({
   return (
     <div data-check-summary={problems ? 'problems' : 'pass'} className={cn('flex min-w-0 flex-col gap-1', className)}>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-meta">
+        {problems && onFix && (
+          <Button variant="primary" className="mr-1 h-6 px-2 text-meta" icon={Wrench} disabled={busy} onClick={() => void fix()}>
+            {tr('checks.fix')}
+          </Button>
+        )}
         <button
           type="button"
           aria-expanded={open}
@@ -148,11 +153,6 @@ export function CheckSummary({
           <span className="text-fg-faint">{tr('checks.nothing')}</span>
         ) : (
           shown.map((item, i) => <ItemChip key={i} item={item} />)
-        )}
-        {problems && onFix && (
-          <Button className="ml-auto h-6 px-2 text-meta" icon={Wrench} disabled={busy} onClick={() => void fix()}>
-            {tr('checks.fix')}
-          </Button>
         )}
       </div>
       {open && (

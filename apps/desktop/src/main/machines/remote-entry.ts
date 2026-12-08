@@ -72,7 +72,8 @@ function startHelper(): void {
     cliArg && isRemoteCliEntry(cliArg, homedir(), undefined, process.platform === 'win32') && existsSync(cliArg)
       ? cliArg
       : undefined
-  const runtime = createRemoteRuntime(peer, dir, pixelCli ? { pixelCli } : {})
+  const language = Intl.DateTimeFormat().resolvedOptions().locale.startsWith('zh') ? 'zh' : 'en'
+  const runtime = createRemoteRuntime(peer, dir, { pixelCli }, { language })
   let closing = false
   const close = () => {
     if (closing) return

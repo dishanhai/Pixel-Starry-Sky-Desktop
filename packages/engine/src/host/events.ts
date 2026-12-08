@@ -260,6 +260,9 @@ export class HostEvents {
   private trackTurn(id: string, rt: Runtime, event: EngineEvent): void {
     const t = rt.turn
     if (!t || rt.snapshot.turnId !== t.turnId) return
+    // A correction receipt must identify its own input. Unattributed output can arrive from a prior turn.
+    if (!t.delivered && event.type !== 'input_ack' && rt.snapshot.queue.some(q => q.id === t.queueId && q.aoskReadOnly))
+      return
     // 已经有输出、引擎也没在重试：条目和增量不用再查（每个文字增量都过这里），只剩引擎重试要留意
     if (t.progressed && !t.engineRetried && event.type !== 'request_retry') return
     let delivered = false
@@ -412,11 +415,11 @@ export class HostEvents {
         if (rt.activeId) {
           const item = rt.snapshot.queue.find(q => q.id === rt.activeId)
           // 连续被自动审核拦下：消息模型收到了也做了，不留成「发送失败」（否则接着发消息时原消息被标成未送达）
-          if (item && event.outcome === 'failed' && engine === 'dot') {
+          if (item && event.outcome === 'failed' && (engine === 'dot' || item.aoskReadOnly)) {
             // Dot 的远端任务不会因本地观察失败而停止，不能自动重发消息或发送「继续」。
             m.queue.changeQueue(id, item.id, {
               status: item.status === 'uncertain' ? 'uncertain' : 'failed',
-              error: event.error ?? 'Dot request failed',
+              error: event.error ?? (item.aoskReadOnly ? 'AOSK evidence check failed' : 'Dot request failed'),
               reconnect: undefined,
             })
           } else if (item && event.outcome === 'failed' && event.error !== AUTO_REVIEW_TEXT.tooMany) {

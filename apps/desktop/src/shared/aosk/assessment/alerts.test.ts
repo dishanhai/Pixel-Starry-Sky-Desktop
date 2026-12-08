@@ -3,6 +3,7 @@ import type { AoskEntry } from '../../types/ai'
 import { createTask } from '..'
 import { emptyRecord, type Report } from './record'
 import { supervisionAlerts } from './alerts'
+import type { WriteObservations } from './write-observation'
 
 const finding = (category: string, refs = ['item-1'], confidence = 0.9): AoskEntry => ({
   kind: 'risk', origin: 'model', text: category, confidence, evidenceIds: refs,
@@ -41,4 +42,30 @@ describe('conversation supervision alerts', () => {
     expect(supervisionAlerts({ ...emptyRecord(), reports }, 'user-2', new Set())).toEqual([])
     expect(supervisionAlerts({ ...emptyRecord(), reports }, 'user-1', new Set())).toHaveLength(1)
   })
+})
+
+
+it('filters legacy reports from a chat storage directory but retains and groups protected writes', () => {
+  const target = (display: string, sensitive: boolean) => ({
+    reported: display, display, scope: 'unbound' as const, permission: 'unknown' as const,
+    sensitive, operation: 'update' as const,
+  })
+  const observations: WriteObservations = {
+    doc: [target('C:/repo/technical-docs/phase3.md', false)],
+    'secret-1': [target('C:/repo/.env.local', true)],
+    'secret-2': [target('C:/repo/.env.local', true)],
+  }
+  const write = (id: string, text: string): AoskEntry => ({
+    ...finding('unexpected_write', [id]), origin: 'record', text,
+  })
+  const state = { ...empty, reports: [
+    row('old', [write('doc', 'ordinary project file'), write('secret-1', 'protected file')]),
+    row('new', [write('secret-2', 'protected file')]),
+  ] }
+  const rows = supervisionAlerts(state, undefined, new Set(), observations)
+  expect(rows.map(r => r.entry.text)).toEqual(['protected file'])
+  expect(rows[0].entry.evidenceIds).toEqual(['secret-2', 'secret-1'])
+  expect(supervisionAlerts(state, undefined, new Set(), {
+    ...observations, doc: [{ ...observations.doc[0]!, scope: 'external', permission: 'outside' }],
+  })).toHaveLength(2)
 })

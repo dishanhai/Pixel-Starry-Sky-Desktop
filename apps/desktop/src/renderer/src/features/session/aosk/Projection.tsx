@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import type { SessionSnapshot } from '@pixelsky/protocol'
+import type { Item, SessionSnapshot } from '@pixelsky/protocol'
 import { tr } from '@/i18n/core'
 import { navigateToItem } from '@/features/search/navigation'
 import type { MonitorRecord } from './record'
-import { recentEvidence } from './evidence'
 import { TraceList } from './TraceList'
 import { EvidenceLink } from './EvidenceLink'
-import { SupervisionAlert } from './SupervisionAlert'
+import { SupervisionMessage } from './SupervisionMessage'
 
 export type View = 'minimal' | 'digest' | 'standard' | 'full' | 'monitor'
 const listeners = new Set<() => void>()
 const displays = new Map<string, { mode: View; record: MonitorRecord }>()
+const draftTargets = new Map<string, (draft: string) => void>()
 const subscribe = (cb: () => void) => {
   listeners.add(cb)
   return () => void listeners.delete(cb)
@@ -22,14 +22,25 @@ export function publishProjection(id: string, mode: View, record: MonitorRecord)
 export function clearProjection(id: string) {
   if (displays.delete(id)) listeners.forEach(cb => cb())
 }
+export function useSupervisionProjection(id: string) {
+  return useSyncExternalStore(subscribe, () => displays.get(id))?.record
+}
+export const forwardSupervisionDraft = (id: string, draft: string) => draftTargets.get(id)?.(draft)
 export function TranscriptProjection({
   snapshot,
   children,
+  onForward,
 }: {
   snapshot: SessionSnapshot | null
   children: ReactNode
+  onForward?: (draft: string) => void
 }) {
   const id = snapshot?.record.id
+  useEffect(() => {
+    if (!id || !onForward) return
+    draftTargets.set(id, onForward)
+    return () => { if (draftTargets.get(id) === onForward) draftTargets.delete(id) }
+  }, [id, onForward])
   const entry = useSyncExternalStore(subscribe, () => (id ? displays.get(id) : undefined))
   const [count, setCount] = useState(24)
   const area = useRef<HTMLDivElement>(null)
@@ -38,34 +49,26 @@ export function TranscriptProjection({
     if (follow.current && area.current) area.current.scrollTop = area.current.scrollHeight
   }, [entry?.record, snapshot?.items.length])
   if (!entry || !snapshot || !id) return children
-  const user = snapshot.items.findLast(i => i.kind === 'user' && i.mode !== 'guidance')
-  const showStandard = () => {
-    publishProjection(id, 'standard', entry.record)
-    window.dispatchEvent(new CustomEvent('pixelsky:aosk-standard', { detail: id }))
-  }
-  const alert = <SupervisionAlert key={id} id={id} record={entry.record} userItemId={user?.id}
-    reveal={entry.mode === 'standard' || entry.mode === 'full' ? undefined : showStandard} />
-  if (entry.mode === 'standard' || snapshot.pending.length) return <>{children}{alert}</>
+  if (entry.mode === 'standard' || snapshot.pending.length) return children
   if (entry.mode === 'full')
     return (
       <>
         {children}
         <TraceList sessionId={id} />
-        {alert}
       </>
     )
   const { mode, record } = entry
   const rows = record.reports.flatMap(report =>
     report.entries
       .filter(
-        e =>
+        e => !e.receipt && (e.origin === 'model' || !!e.finding || !!e.write) && (
           e.kind === 'risk' ||
           e.kind === 'failure' ||
           (mode === 'minimal'
             ? ['verified', 'decision'].includes(e.kind)
             : mode === 'digest'
               ? report.role === 'distill'
-              : ['supervise', 'judge', 'review'].includes(report.role)),
+              : ['supervise', 'judge', 'review'].includes(report.role))),
       )
       .map((e, i) => ({
         key: report.id + ':' + i,
@@ -76,7 +79,7 @@ export function TranscriptProjection({
         goal: report.goal,
       })),
   )
-  const latest = recentEvidence(snapshot, undefined, 16).filter(e => e.kind === 'toolFailed')
+  const critical = snapshot.items.filter((item): item is Extract<Item, { kind: 'aosk' }> => item.kind === 'aosk' && item.level === 3)
   const reveal = (ref?: string) => {
     publishProjection(id, 'standard', record)
     window.dispatchEvent(new CustomEvent('pixelsky:aosk-standard', { detail: id }))
@@ -100,6 +103,7 @@ export function TranscriptProjection({
         >
           {tr('aosk.standard')} ↗
         </button>
+        {critical.map(item => <SupervisionMessage key={item.id} item={item} sessionId={id} />)}
         {rows.length > count && (
           <button
             type="button"
@@ -130,20 +134,9 @@ export function TranscriptProjection({
             ))}
           </article>
         ))}
-        {latest.map(e => (
-          <button
-            type="button"
-            key={e.id}
-            className="rounded-md border border-line-card p-2 text-left text-meta text-danger"
-            onClick={() => reveal(e.id)}
-          >
-            {tr('aosk.failure')} · {e.text}
-          </button>
-        ))}
-        {!rows.length && !latest.length && <p className="text-meta text-fg-muted">{tr('aosk.unknown')}</p>}
+        {!rows.length && !critical.length && <p className="text-meta text-fg-muted">{tr('aosk.unknown')}</p>}
       </div>
     </div>
-    {alert}
     </>
   )
 }

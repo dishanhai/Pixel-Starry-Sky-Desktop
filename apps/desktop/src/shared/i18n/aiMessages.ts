@@ -2,6 +2,10 @@
 // 换通道的菜单、出错的说法、设置页
 export const aiMessages = {
   'aoskExec.title': { zh: '阶段执行模型与推理档位', en: 'Stage execution model and effort' },
+  'aoskExec.routeChanged': { zh: '阶段模型所属渠道已切换，请重新选择或沿用会话设置', en: 'The stage channel changed. Select its model again or follow the conversation.' },
+  'aoskRoute.selectModel': { zh: 'AOSK 没有可用的模型通道，请在「统一模型通道与最近调用」选择模型，或跟随当前会话', en: 'No AOSK model channel is available. Choose a shared model or follow the current conversation.' },
+  'aoskRoute.bridgeUnavailable': { zh: '当前窗口的模型调用接口不可用', en: 'The model service is unavailable in this window' },
+  'aoskExec.catalogUnavailable': { zh: '未读取到当前渠道的模型列表，暂只显示会话当前模型', en: 'Model catalog is unavailable; only the conversation model is shown' },
   'aoskExec.recommended': { zh: '当前渠道建议', en: 'Recommendation for this channel' },
   'aoskExec.effort': { zh: '推理档位', en: 'Reasoning effort' },
   'aoskExec.defaultEffort': { zh: '默认强度', en: 'Default effort' },
@@ -11,7 +15,13 @@ export const aiMessages = {
   'aoskExec.pin': { zh: '锁定当前选择', en: 'Pin selection' },
   'aoskExec.follow': { zh: '沿用会话设置', en: 'Follow session settings' },
   'aoskRoute.modelUnknown': { zh: '模型未回报', en: 'Model unreported' },
+  'aoskRoute.requestedModel': { zh: '请求：{model}', en: 'Requested: {model}' },
+  'aoskRoute.verifyIdentity': { zh: '模型身份条件待核验。请对照执行方的模型记录确认型号或独立性。', en: 'Model identity needs separate verification. Check execution records for the model or independence requirement.' },
   'aoskRoute.callFailed': { zh: '独立模型调用失败（{reason}）。', en: 'Independent model call failed ({reason}).' },
+  'aoskRoute.receipt.toolFailed': { zh: '工具执行未成功，详见原始回执。', en: 'The tool did not succeed. See the execution receipt.' },
+  'aoskRoute.receipt.checkFailed': { zh: '检查未通过，详见原始回执。', en: 'The check failed. See the execution receipt.' },
+  'aoskRoute.receipt.checkPassed': { zh: '检查已有成功回执。', en: 'The check has a successful execution receipt.' },
+  'aoskRoute.receipt.approval': { zh: '该操作等待授权。', en: 'The operation is awaiting approval.' },
   'aoskRoute.budget': {
     zh: '独立模型通道无法保证本任务的硬 Token 上限。确定性监理仍在运行。',
     en: 'The independent model channel cannot enforce this hard token budget. Rule-based supervision remains active.',
@@ -24,14 +34,9 @@ export const aiMessages = {
     zh: '助手声称全部测试通过，同轮最近一次可见测试命令却返回非零退出码。',
     en: 'The assistant claimed all tests passed, but the latest visible test command in this turn returned a nonzero exit code.',
   },
-  'aoskRoute.title': { zh: '角色模型与最近调用', en: 'Role models and latest calls' },
-  'aoskRoute.strategy': { zh: '路由策略', en: 'Routing policy' },
-  'aoskRoute.role': { zh: '模型职责', en: 'Model role' },
-  'aoskRoute.model': { zh: '该角色使用的模型', en: 'Pinned role model' },
-  'aoskRoute.auto': { zh: '自动 · 跟随 AI 辅助通道', en: 'Automatic · follow AI assist channel' },
-  'aoskRoute.manual': { zh: '手动 · 按角色指定', en: 'Manual · pin each role' },
-  'aoskRoute.mixed': { zh: '混合 · 可覆盖角色模型', en: 'Mixed · optional role overrides' },
-  'aoskRoute.choose': { zh: '选择可用模型', en: 'Choose an available model' },
+  'aoskRoute.title': { zh: '统一模型通道与最近调用', en: 'Shared model channel and latest calls' },
+  'aoskRoute.model': { zh: 'AOSK 统一模型', en: 'Shared AOSK model' },
+  'aoskRoute.auto': { zh: '跟随当前会话', en: 'Follow the current conversation' },
   'aoskRoute.intent': { zh: '意图识别', en: 'Intent' },
   'aoskRoute.plan': { zh: '规划', en: 'Planning' },
   'aoskRoute.supervise': { zh: '独立监理', en: 'Supervision' },
@@ -39,7 +44,7 @@ export const aiMessages = {
   'aoskRoute.review': { zh: '独立审查', en: 'Review' },
   'aoskRoute.distill': { zh: '信息精炼', en: 'Distillation' },
   'aoskRoute.defaultModel': { zh: '引擎默认模型', en: 'Engine default' },
-  'aoskRoute.unavailable': { zh: '当前角色没有可用的授权模型', en: 'No authorized model available for this role' },
+  'aoskRoute.unavailable': { zh: '所选模型通道不可用', en: 'Selected model channel unavailable' },
   'aoskRoute.saveIssue': {
     zh: '本次选择仅在当前窗口生效，配置存储不可用。',
     en: 'Storage unavailable. This selection applies to this window only.',
@@ -185,9 +190,21 @@ export const aiMessages = {
     zh: '例如：用 Conventional Commits，标题用英文',
     en: 'e.g. Use Conventional Commits',
   },
-  'aoskRoute.protectedWrite': {
-    zh: '执行记录显示写入了敏感位置或工作区外路径：{paths}。请核对是否属于本次任务。',
-    en: 'A completed write touched protected paths or paths outside the workspace: {paths}. Verify that it was in scope.',
+  'aoskRoute.write.protected': {
+    zh: '写入触及受保护位置：{path}',
+    en: 'Write touched a protected path: {path}',
+  },
+  'aoskRoute.write.outside': {
+    zh: '写入超出会话已登记的工作区与附加目录：{path}',
+    en: 'Write was outside the session workspace and granted folders: {path}',
+  },
+  'aoskRoute.write.unbound': {
+    zh: '会话未绑定项目，无法确认此写入的任务范围：{path}',
+    en: 'No project is bound to the session. Write scope is unconfirmed: {path}',
+  },
+  'aoskRoute.write.unresolved': {
+    zh: '无法核对写入的实际目标：{path}',
+    en: 'Could not verify the write target: {path}',
   },
   'aoskRoute.verifyWriteScope': {
     zh: '核对授权范围与实际变更，不自动回退或删除。',

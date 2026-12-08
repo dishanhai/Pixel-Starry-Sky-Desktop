@@ -5,6 +5,7 @@ import { createContext, useContext, useState, type ButtonHTMLAttributes, type Re
 import { ChevronRight, Gauge, type LucideIcon } from 'lucide-react'
 import { cn } from '@/ui'
 import { tr } from '@/i18n/core'
+import { useMotionPresence } from '@/ui/useMotionPresence'
 import type { QuotaLevel } from '@/features/session/quota/quotaModel'
 import { useOverviewActions, useOverviewPrefs } from './overviewPrefs'
 
@@ -15,6 +16,9 @@ export const TONE_TEXT: Record<Tone, string> = { bad: 'text-danger', warn: 'text
 
 /** 折叠时标题图标上的点：标题行里有 data-tone 的摘要就亮，红的盖住橙的（「状态」组的摘要来自几格，各带各的） */
 const PIP = 'absolute -top-0.5 -right-[3px] hidden size-[7px] rounded-full ring-2 ring-ov-card'
+export const OverviewGroupContent = createContext(false)
+/** Mods override disclosure locally. Changing a preset must not overwrite the user's original layout. */
+export const ModDisclosure = createContext<{ expanded: readonly string[]; toggle(id: string): void } | null>(null)
 
 export function Section({
   id,
@@ -45,15 +49,20 @@ export function Section({
   children: ReactNode
 }) {
   const overviewPrefs = useOverviewActions()
-  const open = !useOverviewPrefs().collapsed.includes(id)
+  const grouped = useContext(OverviewGroupContent)
+  const nativeOpen = !useOverviewPrefs().collapsed.includes(id)
+  const mod = useContext(ModDisclosure)
+  const open = mod ? mod.expanded.includes(id) : nativeOpen
   const side = open ? right : summary
+  const contentVisible = useMotionPresence(open)
   return (
     <section
       data-overview-section={id}
       className={cn(
-        'group/sec rounded-2xl px-1.5',
-        attention ? 'bg-ov-warn' : 'bg-ov-card',
-        open ? 'pt-1 pb-2.5' : 'py-[3px]',
+        'group/sec px-1.5',
+        grouped ? 'border-b border-line-subtle last:border-0' : 'rounded-2xl',
+        attention ? 'bg-ov-warn' : grouped ? '' : 'bg-ov-card',
+        open ? (grouped ? 'pb-1.5' : 'pt-1 pb-2.5') : grouped ? 'py-0.5' : 'py-[3px]',
         className,
       )}
     >
@@ -61,7 +70,7 @@ export function Section({
         type="button"
         data-overview-head
         aria-expanded={open}
-        onClick={() => overviewPrefs.toggleCollapsed(id)}
+        onClick={() => mod ? mod.toggle(id) : overviewPrefs.toggleCollapsed(id)}
         className="group/head press flex min-h-8 w-full items-center gap-2 rounded-full px-2 text-left hover:bg-hover"
       >
         <span className={cn('relative inline-flex shrink-0', attention ? 'text-warn-fg' : 'text-fg-muted')}>
@@ -87,10 +96,9 @@ export function Section({
         <ChevronRight
           size={13}
           strokeWidth={1.6}
-          className={cn(
-            'shrink-0 text-fg-faint transition-transform motion-reduce:transition-none',
-            open && 'rotate-90 opacity-0 group-hover/head:opacity-100 group-focus-visible/head:opacity-100',
-          )}
+          data-open={open || undefined}
+          aria-hidden
+          className="disclosure-chevron shrink-0 text-fg-secondary"
         />
         {side !== undefined && (
           <span
@@ -104,7 +112,13 @@ export function Section({
           </span>
         )}
       </button>
-      {open && <div className="px-2 pt-0.5 text-list">{children}</div>}
+      {contentVisible && (
+        <div className="disclosure" data-overview-disclosure data-open={open || undefined} inert={!open || undefined}>
+          <div>
+            <div className="px-2 pt-0.5 text-list">{children}</div>
+          </div>
+        </div>
+      )}
     </section>
   )
 }

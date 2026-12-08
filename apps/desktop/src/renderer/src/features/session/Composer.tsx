@@ -140,6 +140,7 @@ import { PromptOptimizeButton, PromptOptimizeNote, usePromptOptimize } from './P
 import { ConversationSummaryDialog } from './ConversationSummaryDialog'
 import { getEngineState } from '@/features/engine/store'
 import { Monitor, type MonitorRequest } from './aosk/Monitor'
+import { CHANGE_REVIEW_EVENT, type ChangeReviewSelection } from './aosk/changeReview'
 import { useForegroundSession } from './aosk/foreground'
 import type { StageInput } from './aosk/startTask'
 import { monitorAction, monitorCommands } from './aosk/commands'
@@ -266,6 +267,17 @@ export function Composer({
   useEffect(() => { if (!foreground) setMonitorRequest(null) }, [foreground])
   const monitorSeq = useRef(0)
   const monitorOwner = key + ':' + (live?.sessionId ?? '')
+  const reviewSession = live?.sessionId
+  useEffect(() => {
+    if (!foreground || !reviewSession) return
+    const handle = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId: string; selection: ChangeReviewSelection }>).detail
+      if (detail?.sessionId !== reviewSession) return
+      setMonitorRequest({ seq: ++monitorSeq.current, owner: monitorOwner, action: 'changeReview', selection: detail.selection })
+    }
+    window.addEventListener(CHANGE_REVIEW_EVENT, handle)
+    return () => window.removeEventListener(CHANGE_REVIEW_EVENT, handle)
+  }, [foreground, monitorOwner, reviewSession])
   const submission = useRef<{ text: string; images: string; id: string } | null>(null)
   const submitting = useRef(false)
   const [busy, setBusy] = useState(false)
@@ -1181,6 +1193,7 @@ export function Composer({
 
   // 停止 / 发送：Claude 风格在输入行右边；ChatGPT 风格放在整张卡片（composer-shell）的右下角，和工具行对齐，
   // 不能放进 composer-core（它也是 relative，按钮会落到输入区底边，比工具行高一截）。
+  const activeSubmit = 'press bg-primary text-primary-fg hover:opacity-90'
   const sendControls = (
     <div
       className={cn(
@@ -1201,12 +1214,12 @@ export function Composer({
           }
           onClick={stop}
           // 实心圆底，和没底色的发送、麦克风区分开
-          className="press no-drag inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-selected text-fg-muted hover:text-fg"
+          className={cn('no-drag inline-flex size-8 shrink-0 items-center justify-center rounded-full', activeSubmit)}
         >
-          <Square size={12} strokeWidth={0} fill="currentColor" />
+          <Square size={12} strokeWidth={0} fill="currentColor" className="action-state" />
         </button>
       )}
-      {/* 照 Claude 桌面版（docs/ui/voice-input.md §8）：发送和停止都不带底色，和麦克风一样是图标按钮；发送有内容才出现，两种模式都这样 */}
+      {/* 运行时停止保持主操作，插队和排队不会抢占这个层级。 */}
       {hasContent && running && live && (
         <button
           key="jump"
@@ -1235,10 +1248,10 @@ export function Composer({
           onClick={() => void submit()}
           className={cn(
             'no-drag inline-flex size-8 shrink-0 items-center justify-center rounded-md',
-            canSend ? 'press text-fg-muted hover:bg-hover hover:text-fg' : 'text-fg-muted opacity-40',
+            !canSend ? 'text-fg-muted opacity-40' : running ? 'press text-fg hover:bg-hover' : activeSubmit,
           )}
         >
-          <CornerDownLeft size={16} strokeWidth={1.5} />
+          <CornerDownLeft key={running ? "queue" : "send"} size={16} strokeWidth={1.5} className="action-state" />
         </button>
       )}
       {/* 麦克风在输入框里、发送按钮右边：正常模式和极简模式都是（极简小一号）。ChatGPT 风格的在下面一排 */}

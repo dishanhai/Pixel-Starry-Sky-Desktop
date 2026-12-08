@@ -339,6 +339,17 @@
 .dot-note .dot-web-link:hover {
   text-decoration: underline;
 }
+.dot-confirmation {
+  flex-wrap: wrap;
+  margin-top: 8px;
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+}
+.dot-confirmation .dot-web-link {
+  min-height: 32px;
+  padding: 0 9px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+}
 .dot-small-button {
   display: inline-flex;
   flex-shrink: 0;
@@ -859,4 +870,8 @@ button.dot-file-remove:hover {
 .dot-history-skeleton > i:last-child {
   width: 58%;
   height: 62px;
+}
+
+:root[data-motion="off"] :is(.dot-typing-dots i, .dot-image-skeleton, .dot-history-skeleton > i) {
+  animation: none;
 }

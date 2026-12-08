@@ -143,6 +143,8 @@ export type QueueStatus = 'queued' | 'dispatching' | 'running' | 'delivering' | 
 
 export interface QueuedMessage {
   id: string
+  /** Host-owned AOSK request. Admission must recheck the Codex read-only mode. */
+  aoskReadOnly?: true
   text: string
   attachments?: ImageAttachment[]
   files?: FileAttachment[]

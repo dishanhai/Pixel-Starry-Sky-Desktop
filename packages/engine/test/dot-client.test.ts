@@ -41,6 +41,32 @@ function setup(overrides: Record<string, unknown> = {}) {
 }
 
 describe('native Dot client', () => {
+  it('preserves only the verified Dot confirmation marker in freshly loaded history', async () => {
+    const incoming = message('permission')
+    const content = {
+      ...incoming.content,
+      elicitation: { privatePayload: 'not for renderer' },
+      attachments: [{ type: 'widget' }, { type: 'file', file_id: 'file_report', name: 'report.txt' }],
+    }
+    const { client } = setup({
+      '/backend-api/messaging/rooms/room/messages?limit=32': {
+        items: [
+          { ...incoming, content },
+          { ...message('user'), account_user_id: 'human', content },
+          { ...message('empty'), content: { elicitation: null } },
+        ],
+      },
+    })
+    const { items } = await client.history(await client.discover())
+    expect(items.find(m => m.id === 'permission')).toMatchObject({
+      requiresConfirmation: true,
+      attachments: [{ type: 'file', fileId: 'file_report' }],
+    })
+    expect(items.find(m => m.id === 'user')).not.toHaveProperty('requiresConfirmation')
+    expect(items.find(m => m.id === 'empty')).not.toHaveProperty('requiresConfirmation')
+    expect(JSON.stringify(items)).not.toContain('privatePayload')
+  })
+
   it('recovers an unavailable thread lookup through the same Dot ID and verifies its current room', async () => {
     const { request } = setup({
       '/backend-api/tbo/by-thread/old-root': new Response('', { status: 404 }),

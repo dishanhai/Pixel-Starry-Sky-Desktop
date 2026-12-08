@@ -23,7 +23,8 @@ const stage = (v: unknown): v is Row =>
   (v.requireReview === undefined || typeof v.requireReview === 'boolean') &&
   (v.review === undefined ||
     (row(v.review) &&
-      typeof v.review.model === 'string' &&
+      (typeof v.review.model === 'string' || (v.review.model === null && typeof v.review.callId === 'string' && !!v.review.callId)) &&
+      (v.review.callId === undefined || typeof v.review.callId === 'string') &&
       typeof v.review.reportId === 'string' &&
       strings(v.review.evidence))) &&
   (v.turnId === null || typeof v.turnId === 'string') &&

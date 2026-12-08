@@ -127,6 +127,15 @@ describe('machine resource ownership', () => {
     expect(encoded.pendingIds[0]).toBe(machine + '~' + id)
     expect(remoteIds(encoded, machine, false)).toEqual(summary)
   })
+  it('encodes AOSK evidence on the same machine as the cited transcript items', () => {
+    const transcript = { items: [{ id }, { id: 'native-edit' }], evidenceIds: [id, 'native-edit'] }
+    for (const owner of [machine, 'wsl-33333333-3333-4333-8333-333333333333']) {
+      const encoded = remoteIds(transcript, owner, true)
+      expect(encoded.evidenceIds).toEqual([owner + '~' + id, 'native-edit'])
+      expect(encoded.evidenceIds).toEqual(encoded.items.map(item => item.id))
+      expect(remoteIds(encoded, owner, false)).toEqual(transcript)
+    }
+  })
   it('prefixes the built-in chat project id (not a uuid) only in projectId fields', () => {
     const chat = machine + '~chat'
     expect(remoteIds({ record: { id, projectId: 'chat' }, id: 'chat' }, machine, true)).toEqual({

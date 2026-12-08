@@ -15,8 +15,9 @@ function envelope() {
       },
       reports: [
         { at: 80, role: 'supervise', model: 'review-old', entries: [] },
-        { at: 90, role: 'supervise', model: 'review-new', entries: [{ text: 'raw report', finding: { needsUser: true } }, {}] },
-        { at: 95, role: 'distill', model: 'distill-run', entries: [] },
+        { at: 90, role: 'supervise', model: 'review-new', requestedModel: 'review-auto', reportedModel: 'review-new',
+          entries: [{ text: 'raw report', finding: { needsUser: true } }, {}] },
+        { at: 95, role: 'distill', model: '', requestedModel: 'distill-auto', reportedModel: null, entries: [] },
       ],
     },
   }
@@ -29,8 +30,8 @@ describe('AOSK inspector projection', () => {
       status: 'confirmed', revision: 8, updatedAt: 1000, supervise: true, distill: false,
       task: { state: 'awaiting_verification', revision: 3, verified: 1, total: 2, spent: 0, budget: null,
         current: { title: 'Check', state: 'awaiting_verification' }, checkpoint: { at: 80, revision: 2 } },
-      supervision: { model: 'review-new', at: 90, findings: 1, needsUser: 1 },
-      refinement: { model: 'distill-run', at: 95 },
+      supervision: { model: 'review-new', requestedModel: 'review-auto', at: 90, findings: 1, needsUser: 1 },
+      refinement: { model: null, requestedModel: 'distill-auto', at: 95 },
     })
     expect(JSON.stringify(got)).not.toMatch(/keep-local|raw prompt|raw report/)
   })
@@ -38,6 +39,11 @@ describe('AOSK inspector projection', () => {
     expect(projectAoskInspector(envelope(), 'other')).toEqual({ status: 'unavailable' })
     expect(projectAoskInspector({ ...envelope(), data: { ...envelope().data, version: 2 } }, 'local'))
       .toEqual({ status: 'unavailable' })
+  })
+  it('does not elevate an ambiguous model label on an old report to a confirmed runtime identity', () => {
+    const saved = envelope()
+    saved.data.reports = saved.data.reports.slice(0, 1)
+    expect(projectAoskInspector(saved, 'local')).toMatchObject({ supervision: { model: null, requestedModel: null, at: 80 } })
   })
   it('distinguishes an enabled monitor with no report from zero findings', () => {
     const saved = envelope()

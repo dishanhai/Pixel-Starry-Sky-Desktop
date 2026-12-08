@@ -15,6 +15,7 @@ import type { QuotaReading } from '../quota'
 import type { ListOptions, LiveState, NativeRead, NativeSessionList, NewerTurns, ReadOptions } from '../native/types'
 import {
   type AgentRuns,
+  type CodexNativeRemoteResult,
   codedError,
   type EngineCatalog,
   type EngineInfo,
@@ -49,6 +50,7 @@ import { array } from './process'
 import { codexViewedImage } from './images'
 import { accountEnv, forgetCodexAccount, prepareAccountHome } from './accounts'
 import { Rerun } from '../rerun'
+import { parseNativePairing } from './native-pairing'
 import { readChatGptCredentials, type ChatGptCredentials } from './chatgpt'
 
 const log = logger('engine.codex')
@@ -355,6 +357,34 @@ export class CodexAdapter implements EngineAdapter {
     }
     return result.info
   }
+  private nativeRemoteBusy = false
+
+  async nativeRemote(action: 'start' | 'pair'): Promise<CodexNativeRemoteResult> {
+    if (this.nativeRemoteBusy) return { status: 'busy' }
+    this.nativeRemoteBusy = true
+    try {
+      const info = await this.info()
+      const launcher = this.cached?.launcher
+      if (!launcher) return { status: 'unsupported' }
+      if (info.status === 'unauthenticated' || info.auth?.kind === 'apiKey' || info.auth?.kind === 'provider')
+        return { status: 'auth' }
+      if (info.status !== 'ready') return { status: 'failed' }
+      const catalog = await this.catalog()
+      if (catalog.authType !== 'chatgpt' || catalog.currentProvider !== 'openai') return { status: 'auth' }
+      const env = toolEnvironment(launcher, this.env())
+      const supported = await run(launcher, ['remote-control', action, '--help'], env, 6000, { cwd: homedir() })
+      if (!supported.ok) return { status: 'unsupported' }
+      const result = await run(launcher, ['remote-control', action, '--json'], env, 35_000, { cwd: homedir() })
+      // CLI diagnostics can contain pairing secrets; no raw command output enters IPC or logs.
+      if (!result.ok) return { status: 'failed' }
+      return action === 'pair' ? parseNativePairing(result.stdout) : { status: 'ready' }
+    } catch {
+      return { status: 'failed' }
+    } finally {
+      this.nativeRemoteBusy = false
+    }
+  }
+
   async catalog(force = false): Promise<EngineCatalog> {
     await this.info(force)
     return this.catalogCache ?? { outputStyles: [], currentOutputStyle: null }
@@ -605,9 +635,9 @@ export class CodexAdapter implements EngineAdapter {
       // 没有进程可接着跑了，还停在 running 的标成已中断（与 loadCodexRuns 一致）
       currentSubagentAdvisor: () => this.opts.launchOptions?.().subagentAdvisor ?? null,
       dispatchBundle: this.opts.agnesDispatchBundle,
-      evaluateSubagent: async (model, prompt, signal, candidates) => {
+      evaluateSubagent: async (model, prompt, signal, candidates, advisorEffort) => {
         const reply = await this.oneShot(
-          { model, prompt, requireEphemeral: true, ...(candidates?.length ? { advisorModelIds: candidates } : {}) },
+          { model, prompt, requireEphemeral: true, advisorEffort, ...(candidates?.length ? { advisorModelIds: candidates } : {}) },
           signal,
           advisorAccount,
         )

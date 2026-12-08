@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { FileChange, Item } from '@pixelsky/protocol'
-import { latestTurnChanges, relativePath, turnRevision, turnRevisions } from './turnChangesModel'
+import { displayChangePath, latestTurnChanges, relativePath, turnRevision, turnRevisions } from './turnChangesModel'
 
 type Status = Extract<Item, { kind: 'file_change' }>['status']
 const user = (id: string, mode?: 'guidance'): Item => ({
@@ -159,5 +159,21 @@ describe('latestTurnChanges', () => {
     expect(latestTurnChanges([edit('e1', [change('a.ts')])], false, '', false)!.turnKey).toBe('start')
     expect(latestTurnChanges([user('u1')], false, '', false)).toBeNull()
     expect(latestTurnChanges([], false, '', false)).toBeNull()
+  })
+})
+
+describe('displayChangePath', () => {
+  it.each([
+    ['C:\\Users\\demo\\engine\\chats\\123', 'c:\\users\\demo\\engine\\chats\\123\\src\\File.ts', 'src/File.ts'],
+    ['C:/repo', 'C:/other/File.ts', 'File.ts'],
+    ['C:/repo', 'D:/other/File.ts', 'File.ts'],
+    ['//host/share/app', '\\\\HOST\\share\\App\\src\\File.ts', 'src/File.ts'],
+    ['/repo', '/Repo/src/File.ts', 'File.ts'],
+    ['/repo', './src/File.ts', 'src/File.ts'],
+    ['', '/private/build/File.ts', 'File.ts'],
+    ['C:/Users/dev/AppData/Roaming/engine/chats/session', 'C:/Users/dev/Desktop/repo/src/File.ts', 'File.ts'],
+    ['/repo', '../../../../external/File.ts', '…/external/File.ts'],
+  ])('shows a relative label (%s, %s)', (root, path, label) => {
+    expect(displayChangePath(root, path)).toBe(label)
   })
 })

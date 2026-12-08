@@ -160,7 +160,7 @@ type ItemVariant =
       /** 发送失败后用户点了「关掉」：没送到，留在对话里变淡，标「未送达」 */
       dismissed?: boolean
       /** 在终端（TUI）模式里发出的用户消息（docs/ui/tui-toggle.md §5.4） */
-      source?: 'tui'
+      source?: 'tui' | 'aosk-correction'
     }
   /** 助手回复，Markdown；questions 为异步提问（如 Codex request_user_input_async）附带的结构化问题，不阻塞当前轮次 */
   | {
@@ -175,7 +175,22 @@ type ItemVariant =
    * 思考过程，界面默认折叠。durationMs：引擎算好的思考用时（Codex 的思考条目要等想完才发，界面自己计时只有 0 秒）；
    * 没有时界面按亲眼看到的运行时间算
    */
-  | { kind: 'reasoning'; id: string; text: string; status: ItemStatus; durationMs?: number }
+  | { kind: 'reasoning'; id: string; text: string; status: ItemStatus; durationMs?: number; publicSummary?: true }
+  | {
+      kind: 'aosk'
+      id: string
+      at: number
+      role: 'supervise' | 'judge' | 'review' | 'distill' | 'rule' | 'correction' | 'reply'
+      level: 1 | 2 | 3
+      model?: string
+      requestId?: string
+      userItemId?: string
+      evidenceIds: string[]
+      text: string
+      title?: string
+      needsCorrection?: boolean
+      recommendation?: string
+    }
   | {
       kind: 'command'
       id: string
@@ -184,6 +199,8 @@ type ItemVariant =
       wrapper?: CommandWrapper
       /** 命令说明（Claude 的 description），可能没有 */
       description: string | null
+      /** Working directory reported by the execution engine, when available. */
+      cwd?: string
       output: string
       exitCode: number | null
       status: ItemStatus
@@ -199,6 +216,7 @@ type ItemVariant =
       kind: 'file_change'
       id: string
       changes: FileChange[]
+      cwd?: string
       status: ItemStatus
       subagent?: string
       subagentCall?: string

@@ -60,7 +60,11 @@ export function remoteIds<T>(value: T, machine: string, encode: boolean, field =
         item,
         machine,
         encode,
-        field === 'ids' || field === 'truncated' ? 'id' : field === 'pendingIds' ? 'requestId' : field,
+        field === 'ids' || field === 'truncated' || field === 'evidenceIds'
+          ? 'id'
+          : field === 'pendingIds'
+            ? 'requestId'
+            : field,
       ),
     ) as T
   if (value && typeof value === 'object')

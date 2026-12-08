@@ -91,7 +91,7 @@ describe('ModelDetailsSection', () => {
     expect(html).toContain('模型明细与参考价格')
     expect(html).toContain('已自定义 1 个模型')
     expect(html).toContain('MyRelay')
-    expect(html).toContain('ChatGPT')
+    expect(html).toContain('>Codex</button>')
     expect(html).toContain('gpt-6.2-sol')
     expect(html).toContain('填入原厂参考价')
   })

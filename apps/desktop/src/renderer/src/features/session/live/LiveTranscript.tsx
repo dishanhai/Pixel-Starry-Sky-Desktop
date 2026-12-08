@@ -18,8 +18,9 @@ import {
 import { TurnRail } from './TurnRail'
 import { MergeCard } from '../branch/BranchViews'
 import { markTurnReviewed, useTurnReviewed } from '@/features/coding/review'
-import { turnRevisions } from '@/features/coding/ai/turnChangesModel'
+import { transcriptIndex } from './transcriptIndex'
 import { reuseTurns, turnsOf, type Turn } from './turnRailModel'
+import { useCodexChangesDisplay } from '@/features/settings/codexChangesDisplay'
 import { useTurnRailOn } from '@/features/settings/turnRail'
 import { useTranscriptWindowSize } from '@/features/settings/longConversation'
 import { useSubagentView } from '@/features/settings/subagentView'
@@ -30,7 +31,6 @@ import {
   revealEarlier,
   revealFor,
   startIndex,
-  turnStarts,
 } from './transcriptWindow'
 import {
   anchorOf,
@@ -104,12 +104,14 @@ import { useOlderFoldOff } from './olderFoldSwitch'
 import { SubagentCompletionBox, SubagentDispatchBox } from './SubagentBox'
 import { approvalWaiting } from './subagentBoxModel'
 import { LiveStatusLine } from './LiveStatusLine'
-import { RunningChangesRow, useRunningChanges } from '../RunningChangesRow'
+import { CodexChangesPill, RunningChangesRow, useRunningChanges } from '../RunningChangesRow'
+import { splitRunningChanges } from '../runningChanges'
 import { LiveOwnerContext } from './liveOwner'
 import { useNativeCheck } from '@/features/resume/useNativeCheck'
 import { RowModeContext, onBeforeViewModeChange, useProcessStyle, useViewMode, type ViewMode } from '../viewMode'
 import { loadingImportedEngine } from '@/features/resume/model'
 import { RESUME_ENGINE_NAMES } from '@/features/resume/store'
+import { SupervisionMessage } from '../aosk/SupervisionMessage'
 
 /** 块没渲染过时的占位高度（content-visibility，见 blockHeight.ts）；按条目对象缓存，流式输出时只重算在动的那一条 */
 const heights = new WeakMap<Item, number>()
@@ -170,6 +172,8 @@ const ItemView = memo(function ItemView({
       return <TodoCard item={item} />
     case 'notice':
       return <NoticeRow item={item} sessionId={sessionId} />
+    case 'aosk':
+      return <SupervisionMessage item={item} sessionId={sessionId} />
     case 'compaction':
       return <CompactionRow item={item} />
     case 'turn_stats':
@@ -428,17 +432,7 @@ export function LiveTranscript({
   // 只有新一轮开始、用户停在底部时才收回（见下面 reclaimHidden 的 effect，A7）
   const windowSize = useTranscriptWindowSize()
   const [win, setWin] = useState<{ sessionId: string | null; hidden: number } | null>(null)
-  const starts = useMemo(() => turnStarts(snapshot?.items ?? []), [snapshot?.items])
-  // 每轮结束的时间（统计里的「日期时间」）：条目里没记，按这一轮用户消息的时间 + 总耗时算
-  const ends = useMemo(() => {
-    const map = new Map<string, number>()
-    let start: number | null = null
-    for (const it of snapshot?.items ?? []) {
-      if (it.kind === 'user' && it.mode !== 'guidance') start = it.createdAt
-      else if (it.kind === 'turn_stats' && start) map.set(it.id, start + (it.usage.durationMs || 0))
-    }
-    return map
-  }, [snapshot?.items])
+  const { starts, ends, revisions } = transcriptIndex(snapshot?.items ?? NO_ITEMS)
   // 标签卸载过再挂载：沿用卸载前显示的轮数（transcriptPlaces.ts）；轻量模式下最多只显示设置的轮数
   const capped = useLightweight()
   const saved = placeOf(sessionId)
@@ -523,8 +517,6 @@ export function LiveTranscript({
     return toBlocks(items, running, changesCache.current.map, { subagents, interleave })
   }, [reconnects, running, sessionId, subagents, interleave, codex])
   // 每轮统计行对应的回复：和显示在外面的「最后的回复」是同一段（中间穿插工具调用的过渡话不算）
-  // 每轮的版本（全部保留之后又有新改动要能看出来）；按完整快照算，和编辑器里 useTurnChanges 的 revision 一致
-  const revisions = useMemo(() => turnRevisions(snapshot?.items ?? NO_ITEMS), [snapshot?.items])
   const replies = useMemo(() => turnReplies(reconnects.items, { subagents }), [reconnects, subagents])
   // 子智能体要批准时，它的小框写「等你批准」
   const pending = snapshot?.pending
@@ -592,9 +584,10 @@ export function LiveTranscript({
   }, [blocks])
   const liveProcess = liveBlock?.key ?? null
   const liveOpen = !!liveBlock && (folds[liveBlock.key] ?? processOpenByDefault(liveBlock.items, viewMode.mode))
-  // 进度行上的改动（docs/ui/changes-bar.md）；有进度行时「回到最新」浮在它上面
-  const changes = useRunningChanges(items, running)
-  const liveRow = showLive || !!changes
+  const changes = useRunningChanges(items, running, snapshot?.record.cwd)
+  const changesDisplay = useCodexChangesDisplay()
+  const { pill: codexChanges, bar: rowChanges } = splitRunningChanges(changes, snapshot?.record.engine, changesDisplay)
+  const liveRow = showLive || !!rowChanges
   // 点击算刚操作过，不清掉就不跟（followResize）
   const followBottom = (): void => {
     stick.current = true
@@ -1200,8 +1193,8 @@ export function LiveTranscript({
                   )}
                   {snapshot && liveRow && (
                     <RunningChangesRow
-                      key={`live-${sessionId}`}
-                      changes={changes}
+                      key={JSON.stringify([sessionId, snapshot.record.engine === 'codex' ? changesDisplay : null])}
+                      changes={rowChanges}
                       sessionId={snapshot.record.id}
                       onExpand={() => {
                         // 往上滚着时这一行贴在底部，列表看得到，不把人拽回底部
@@ -1221,7 +1214,14 @@ export function LiveTranscript({
                   )}
                 </div>
               </div>
-              {!liveRow && jump}
+              {snapshot && codexChanges ? (
+                <div key={JSON.stringify([sessionId, codexChanges.userItemId])} className="relative shrink-0">
+                  {!liveRow && jump && <div className="absolute inset-x-0 bottom-full">{jump}</div>}
+                  <CodexChangesPill changes={codexChanges} sessionId={snapshot.record.id} />
+                </div>
+              ) : (
+                !liveRow && jump
+              )}
               {/* 滚动条和轮次刻度合成一条（docs/ui/turn-rail.md §8）；设置里关掉轮次时只剩滚动条 */}
               {snapshot && (
                 <TurnRail

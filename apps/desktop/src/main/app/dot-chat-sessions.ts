@@ -3,10 +3,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { mkdir, open, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, sep } from 'node:path'
-import { DOT_FILE_LIMIT } from '@pixelsky/engine'
+import { DOT_FILE_LIMIT, dotRetryable } from '@pixelsky/engine'
 import type { EngineHost } from '@pixelsky/engine'
 import type { FileAttachment, SessionSnapshot } from '@pixelsky/protocol'
-import { CHAT_PROJECT_ID, DOT_TEXT_LIMIT, supportsChatGptDot } from '@pixelsky/protocol'
+import { CHAT_PROJECT_ID, DEFAULT_ACCOUNT, DOT_TEXT_LIMIT, supportsChatGptDot } from '@pixelsky/protocol'
 import type { DotChatMessage } from '@pixelsky/engine'
 import type { DotCatalogState, DotChatChange, DotEntry, DotLocalFile } from '../../shared/types/dot-chat'
 import { safeFileName } from '../../shared/safeFileName'
@@ -23,6 +23,7 @@ export class DotChatSessions {
   private sessions: Record<string, string> = {}
   private errors: string[] = []
   private eligible = false
+  private retryable = false
   private refreshing: Promise<DotCatalogState> | null = null
   private readonly file: string
   private readonly knownFiles = new Map<string, Set<string>>()
@@ -73,7 +74,13 @@ export class DotChatSessions {
     mergeWindowFile(this.file, { entries: this.entries, sessions: this.sessions, seen: this.seen })
   }
   private state(): DotCatalogState {
-    return { eligible: this.eligible, entries: this.entries, errors: this.errors, unread: [...this.unread.keys()] }
+    return {
+      eligible: this.eligible,
+      ...(this.retryable ? { retryable: true as const } : {}),
+      entries: this.entries,
+      errors: this.errors,
+      unread: [...this.unread.keys()],
+    }
   }
   catalog(refresh = false): Promise<DotCatalogState> {
     if (!refresh) return Promise.resolve(this.state())
@@ -82,18 +89,27 @@ export class DotChatSessions {
     }))
   }
   private async refresh(): Promise<DotCatalogState> {
-    const candidates = (await this.host.accounts('codex')).accounts.filter(
-      a => a.status !== 'expired' && supportsChatGptDot(a.plan),
-    )
+    const { accounts, current, defaultHidden } = await this.host.accounts('codex')
+    const candidates = accounts.filter(a => a.status !== 'expired' && (!a.plan || supportsChatGptDot(a.plan)))
+    // A failed startup probe can cache an empty account list. The credential reader uses its own live RPC.
+    if (!defaultHidden && current === DEFAULT_ACCOUNT && !accounts.some(a => a.id === DEFAULT_ACCOUNT)) {
+      candidates.unshift({ id: DEFAULT_ACCOUNT, email: null, plan: null, label: null, addedAt: 0, status: 'unknown' })
+    }
     const entries: DotEntry[] = []
     const errors: string[] = []
     let eligible = false
-    // 逐个账号来：一个账号刷新失败不影响其它账号，避免同时启动很多 app-server。
+    let retryable = false
+    // Keep accounts independent: a failed login probe is not a confirmed sign-out.
     for (const account of candidates) {
-      // 列表里记的套餐可能是旧的（登出、降到 Plus）：本机读得到 Pro 的登录才算，没登录的账号不列它的 Dot
-      if (!(await this.host.dotSignedIn(account.id))) continue
+      try {
+        if (!(await this.host.dotSignedIn(account.id))) continue
+      } catch {
+        retryable = true
+        errors.push('Dot account verification temporarily unavailable')
+        continue
+      }
       eligible = true
-      const accountName = account.label || account.email || account.id
+      const accountName = account.label || account.email || (account.id === DEFAULT_ACCOUNT ? 'ChatGPT' : account.id)
       try {
         const profiles = await this.host.dotCatalog(account.id)
         for (const profile of profiles) {
@@ -105,16 +121,20 @@ export class DotChatSessions {
           entries.push({ ...profile, key, account: account.id, accountName })
         }
       } catch (error) {
+        retryable ||= dotRetryable(error)
         errors.push(error instanceof Error ? error.message : 'Dot unavailable')
         entries.push(...this.entries.filter(e => e.account === account.id).map(e => ({ ...e, status: 'unavailable' })))
       }
     }
-    this.eligible = eligible
+    this.eligible = eligible || (retryable && this.eligible)
+    this.retryable = retryable
     this.entries = entries
     this.errors = errors
-    // 不在列表里的 Dot（登出、降档）不再算未读
-    for (const key of [...this.unread.keys()]) if (!entries.some(e => e.key === key)) this.unread.delete(key)
-    this.save()
+    // Only a definitive refresh can discard saved rooms or unread markers.
+    if (!retryable) {
+      for (const key of [...this.unread.keys()]) if (!entries.some(e => e.key === key)) this.unread.delete(key)
+      this.save()
+    }
     return this.state()
   }
   entry(key: string): DotEntry {
@@ -176,7 +196,9 @@ export class DotChatSessions {
     if (snapshot.record.id !== sessionId) throw new Error('Dot conversation changed; reload before sending')
     await this.host.send(
       snapshot.record.id,
-      files.length || requestId ? { text, files, clientMessageId: (requestId as string | undefined) ?? randomUUID() } : text,
+      files.length || requestId
+        ? { text, files, clientMessageId: (requestId as string | undefined) ?? randomUUID() }
+        : text,
     )
     for (const id of fileIds) this.selected.get(key)?.delete(id)
   }

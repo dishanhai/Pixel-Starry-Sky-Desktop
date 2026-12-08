@@ -142,6 +142,12 @@ export async function codexOneShot(
     ? ['-c', `permissions.${profile}={filesystem={${JSON.stringify(home)}="read"},network={enabled=false}}`]
     : []
   let text = ''
+  let receiving = false
+  const publicResponseStarted = () => {
+    if (receiving) return
+    receiving = true
+    req.onPublicResponse?.()
+  }
   let usage: OneShotReply['usage'] = null
   let lastError: unknown = null
   let finish!: (outcome: { ok: true } | { ok: false; error: OneShotError }) => void
@@ -165,9 +171,13 @@ export async function codexOneShot(
             return
           }
         }
+        if (method === 'item/agentMessage/delta' && string(params.delta)) publicResponseStarted()
         if (method === 'item/completed') {
           const item = object(params.item)
-          if (item.type === 'agentMessage' && string(item.text).trim()) text = string(item.text)
+          if (item.type === 'agentMessage' && string(item.text).trim()) {
+            publicResponseStarted()
+            text = string(item.text)
+          }
         } else if (method === 'thread/tokenUsage/updated') {
           const last = tokenCounts(object(params.tokenUsage).last)
           usage = { input: last.input, output: last.output, cacheRead: last.cacheRead, cacheWrite: last.cacheWrite }
@@ -282,9 +292,10 @@ export async function codexOneShot(
               // Codex 0.171 rejects the pre-profile readOnly.access payload at the RPC boundary.
               permissions: profile,
               outputSchema: advisorOutputSchema(req.advisorModelIds),
+              ...(req.advisorEffort ? { effort: req.advisorEffort } : {}),
             }
           : {}),
-        ...(fork?.effort ? { effort: fork.effort } : {}),
+        ...(fork?.effort || req.effort ? { effort: fork?.effort ?? req.effort } : {}),
         ...mode,
       })
       return string(thread.model) || null

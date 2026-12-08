@@ -8,6 +8,7 @@ import { NativeChatMarkdown } from './NativeChatMarkdown'
 import { MAX_PNG_BASE64 } from '../../../../shared/types/response-images'
 import { useI18n } from '@/i18n/I18nProvider'
 import { runBenchmarkJobs } from './benchmarkRunner'
+import { NATIVE_CHAT_DEADLINE_ERROR, NATIVE_CHAT_TIMEOUT_MS, NATIVE_CHAT_VISUAL_TIMEOUT_MS } from '../../../../shared/types/native-chat'
 import { MAX_BENCHMARK_CONCURRENCY, type NativeChatEffort, type NativeChatMode, type NativeChatSpeed, type NativeChatUsage } from '../../../../shared/types/native-chat'
 import {
   BANK_VERSION,
@@ -168,7 +169,7 @@ export function ModelReasoningPanel({
             mode,
             effort,
             speed,
-            benchmark: { runId: run.id },
+            benchmark: visualJob ? { runId: run.id, kind: 'visual' } : { runId: run.id },
             turns: [{ role: 'user', content: item.prompt }],
           })
           const ms = performance.now() - startAt
@@ -195,7 +196,10 @@ export function ModelReasoningPanel({
         } catch (error) {
           if (op.stop) return
           failed = true
-          run.error ??= error instanceof Error ? error.message : String(error)
+          const message = error instanceof Error ? error.message : String(error)
+          run.error ??= message.includes(NATIVE_CHAT_DEADLINE_ERROR)
+            ? t('nativeChat.reasoningDeadline', { p0: (visualJob ? NATIVE_CHAT_VISUAL_TIMEOUT_MS : NATIVE_CHAT_TIMEOUT_MS) / 60_000 })
+            : message
           results = [{ id: item.id, verdict: 'failed', ms: performance.now() - startAt, reply: '' }]
         } finally {
           op.requests.delete(id)

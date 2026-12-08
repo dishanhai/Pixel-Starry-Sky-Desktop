@@ -12,6 +12,7 @@ import type {
 } from '@pixelsky/protocol'
 import {
   audioFiles,
+  backgroundAgents,
   codedError,
   mergeableRun,
   mergeQueuedMessages,
@@ -117,7 +118,7 @@ export class HostQueue {
     this.queueKeys.delete(id)
   }
 
-  async send(id: string, input: string | MessageInput): Promise<SendReceipt> {
+  async send(id: string, input: string | MessageInput, aoskReadOnly?: true): Promise<SendReceipt> {
     const { ctx } = this
     const m = ctx.m
     if (ctx.closing) throw new Error('应用正在退出')
@@ -131,8 +132,19 @@ export class HostQueue {
     const duplicate = rt.receipts.find(r => r.queueId === v.clientMessageId)
     if (duplicate) return duplicate
     if (rt.snapshot.queue.some(q => q.id === v.clientMessageId)) return { queueId: v.clientMessageId, status: 'queued' }
+    if (aoskReadOnly) {
+      const { record, state, turnId, queue, queuePaused, goal, pending, tasks, background, subagents } = rt.snapshot
+      if (record.engine !== 'codex' || v.settings.engine !== 'codex' || record.permissionMode !== 'plan')
+        throw new Error('AOSK read-only check requires Codex plan mode')
+      if (
+        rt.pumping || rt.stopping || rt.activeId || turnId || state !== 'idle' || queue.length || queuePaused ||
+        goal?.status === 'active' || pending.length || tasks.length || background || backgroundAgents(subagents, tasks).length
+      )
+        throw new Error('AOSK evidence checks require an idle session')
+    }
     const item: QueuedMessage = {
       id: v.clientMessageId,
+      ...(aoskReadOnly ? { aoskReadOnly } : {}),
       text: v.text,
       attachments: v.attachments,
       ...(v.files ? { files: v.files } : {}),
@@ -252,7 +264,7 @@ export class HostQueue {
     if (!rt || ctx.closing || rt.snapshot.queuePaused || rt.stopping) return false
     if (generation !== undefined && generation !== rt.generation) return false
     const item = rt.snapshot.queue.find(q => q.id === queueId)
-    if (!item || item.mode !== 'normal' || item.text.trimStart().startsWith('/')) return false
+    if (!item || item.aoskReadOnly || item.mode !== 'normal' || item.text.trimStart().startsWith('/')) return false
     // 换了订阅账号再发（docs/ui/engine-accounts.md §5）：不是连接问题，不看错误种类和重连次数，马上派发
     const account = opts.account === true
     const kind = account ? null : connectionKind(error)
@@ -311,7 +323,7 @@ export class HostQueue {
     const rt = ctx.runtimes.get(id)
     if (!rt || ctx.closing || rt.snapshot.queuePaused || rt.stopping) return false
     const item = rt.snapshot.queue.find(q => q.id === queueId)
-    if (!item || item.mode !== 'normal' || item.text.trimStart().startsWith('/')) return false
+    if (!item || item.aoskReadOnly || item.mode !== 'normal' || item.text.trimStart().startsWith('/')) return false
     const now = Date.now()
     const prev = rt.turn?.progressed || !item.reconnect?.limited ? undefined : item.limit
     const tries = prev ? [...prev.tries, now] : []
@@ -357,6 +369,7 @@ export class HostQueue {
    */
   reconnectPlan(id: string, item: QueuedMessage): ReconnectPlan {
     if (!item.reconnect) return { kind: 'normal' }
+    if (item.aoskReadOnly) return { kind: 'fail', error: item.reconnect.reason || 'AOSK check requires a new review' }
     const max = reconnectLimit(this.ctx.m.settings.file.maxRetries)
     // 换了订阅账号再发的、等限流恢复的不是连接问题，不受重连次数（包括设成 0 关闭）的限制
     if (
@@ -432,7 +445,7 @@ export class HostQueue {
     const head = rt.snapshot.queue.find(q => q.status === 'queued' && !q.held)
     if (rt.reconnectTimer) clearTimeout(rt.reconnectTimer)
     rt.reconnectTimer = null
-    const wait = head?.reconnect ? head.reconnect.at - Date.now() : 0
+    const wait = head?.reconnect && !head.aoskReadOnly ? head.reconnect.at - Date.now() : 0
     if (wait <= 0) return false
     this.scheduleReconnect(id, rt, wait)
     return true
@@ -541,6 +554,7 @@ export class HostQueue {
     if (rt.stopping) throw new Error('正在停止当前任务，请稍后重试')
     const item = rt.snapshot.queue.find(q => q.id === queueId)
     if (!item || ['dispatching', 'running', 'delivering'].includes(item.status)) throw new Error('这条消息已经开始交付')
+    if (item.aoskReadOnly) throw new Error('Start a fresh AOSK check to review this finding again')
     // 插队执行别的消息：等着的 / 派发中的自动重连（选中的这条除外）先结算成发送失败，
     // 不然它们会在插队的消息跑完后自己发「继续」，或者在派发中被改回排队、卡片还挂在那里
     if (rt.snapshot.queue.some(q => q.id !== queueId && waitingReconnect(q))) {
@@ -594,6 +608,8 @@ export class HostQueue {
       throw new Error('当前引擎尚未通过运行中引导验证，可等待或插队')
     const item = rt.snapshot.queue.find(q => q.id === queueId && q.status === 'queued')
     if (!item) throw new Error('这条消息已经开始交付')
+    if (item.aoskReadOnly || rt.snapshot.queue.some(q => q.id === rt.activeId && q.aoskReadOnly))
+      throw new Error('AOSK evidence checks use a separate read-only turn')
     const dot = rt.snapshot.record.engine === 'dot'
     if (dot && rt.snapshot.queue.some(q => q.status === 'delivering' || q.status === 'uncertain'))
       throw new Error('Dot guidance is already sending or its delivery needs verification')

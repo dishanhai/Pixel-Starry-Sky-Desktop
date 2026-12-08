@@ -37,6 +37,12 @@ describe('placePopover', () => {
     expect(placePopover(rect(10, 100), { width: 200, height: 100 }, vp, { align: 'end' }).left).toBe(8)
   })
 
+  it('keeps a tall panel below the window buttons', () => {
+    expect(placePopover(rect(60, 490), { width: 360, height: 640 }, { width: 384, height: 650 }, {
+      side: 'top', topInset: 48,
+    })).toMatchObject({ side: 'top', top: 56, maxHeight: 430 })
+  })
+
   it('within：横向尽量留在窗格里，窗格放不下时只夹在视口内', () => {
     // 锚点右边 580，宽 540 向左伸会越过窗格左边 260：往右挪到窗格里
     const pane = { left: 260, right: 1000 }

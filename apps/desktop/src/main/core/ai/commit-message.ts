@@ -199,6 +199,7 @@ export type Asked =
       /** 写到输出上限被截断；引擎（Claude / ChatGPT 授权）不报，总是 false */
       truncated: boolean
       model: string
+      reportedModel?: string | null
       groupId: string | null
       usage: AiUsage | null
       chargeable: boolean
@@ -210,7 +211,8 @@ export type Asked =
 export async function askModel(
   deps: ModelDeps,
   req: AiChannelRequest,
-  ask: { system: string; prompt: string; maxTokens: number; isolateCodex?: true },
+  ask: { system: string; prompt: string; maxTokens: number; isolateCodex?: true; reportExecutionModel?: true; effort?: OneShotRequest['effort'];
+    progress?: (checkpoint: 'requesting' | 'receiving_response') => Promise<void> },
   cancel: AbortSignal,
   signal: AbortSignal,
 ): Promise<Asked> {
@@ -218,6 +220,7 @@ export async function askModel(
   const failed = (problem: AiProblem, detail = ''): Asked => ({ ok: false, problem, detail })
 
   const finish = async (res: Response, protocol: OneShotProtocol, groupId: string | null): Promise<Asked> => {
+    await ask.progress?.('receiving_response')
     let body: unknown
     try {
       body = await res.json()
@@ -232,6 +235,8 @@ export async function askModel(
       text: reply.text,
       truncated: reply.truncated,
       model: req.model,
+      ...(ask.reportExecutionModel && { reportedModel: typeof (body as { model?: unknown } | null)?.model === 'string'
+        ? (body as { model: string }).model.trim() || null : null }),
       groupId,
       usage: reply.usage,
       chargeable: groupId !== null,
@@ -241,17 +246,25 @@ export async function askModel(
 
   if (req.source === 'claude' || req.source === 'codex' || req.source === 'antigravity') {
     let reply: OneShotReply
+    let receiving: Promise<void> | undefined
     try {
+      await ask.progress?.('requesting')
       // 命令行没有单独的系统提示入口，说明和内容放在一条消息里
       reply = await deps.engine(
         req.source,
         {
           prompt: `${system}\n\n---\n\n${prompt}`,
           model: req.model || null,
+          ...(req.source === 'codex' && ask.effort ? { effort: ask.effort } : {}),
+          ...(req.source === 'codex' && ask.progress ? { onPublicResponse: () => {
+            receiving = ask.progress!('receiving_response')
+            void receiving.catch(() => {})
+          } } : {}),
           ...(ask.isolateCodex && req.source === 'codex' ? { requireEphemeral: true } as const : {}),
         },
         signal,
       )
+      await receiving
     } catch (error) {
       const t = engineProblem(error, cancel)
       return failed(t.problem, t.detail)
@@ -262,6 +275,9 @@ export async function askModel(
       // shortcut: 引擎的单次回答不报是否截断，这条通道截断了也照样换进去；要报得先让 oneShot 带回 stop_reason
       truncated: false,
       model: reply.model ?? req.model,
+      // Codex returns thread/start configuration and Antigravity the selected session option.
+      // Neither is an execution receipt. Claude's single modelUsage key is.
+      ...(ask.reportExecutionModel && { reportedModel: req.source === 'claude' ? reply.model?.trim() || null : null }),
       groupId: null,
       usage: reply.usage,
       chargeable: false,
@@ -275,6 +291,7 @@ export async function askModel(
     for (const groupId of req.groups) {
       let res: Response
       try {
+        await ask.progress?.('requesting')
         res = await deps.platform(body, groupId, signal)
       } catch (error) {
         const t = thrown(error, cancel)
@@ -296,6 +313,7 @@ export async function askModel(
   const url = upstreamUrl(p, PROTOCOL_PATH[p.protocol])
   let res: Response
   try {
+    await ask.progress?.('requesting')
     res = await deps.fetch(url, {
       method: 'POST',
       headers: providerHeaders(p, { 'content-type': 'application/json', accept: 'application/json' }),

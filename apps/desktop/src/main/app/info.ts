@@ -1,6 +1,7 @@
 // 「关于」页的数据：版本、运行环境、数据目录等。规格见 docs/ui/settings.md §5
 import { release } from 'node:os'
-import { app, shell } from 'electron'
+import { app, net, shell } from 'electron'
+import { checkAppNetwork } from './network-check'
 import { dataRoot } from './data-dir'
 import type { AppInfo, AppLink } from '../../shared/types/app-info'
 import { baseUrl, cloudRouteInfo } from '../account/account'
@@ -10,7 +11,7 @@ import { WhatsNewStore, whatsNewPatch } from './whats-new'
 import { initNativeChat } from '../chatgpt/native-chat'
 import { openChatGptDesktop } from './chatgpt-desktop'
 
-export const REPO_URL = 'https://github.com/xiaoheoxo/Pixel-Starry-Sky-Desktop'
+export const REPO_URL = 'https://github.com/dishanhai/Pixel-Starry-Sky-Desktop'
 
 const OS_NAMES: Record<string, string> = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }
 
@@ -65,6 +66,7 @@ export function initAppInfo(): void {
   initNativeChat()
   const deny = { deny: '不允许的调用方' }
   ipc.handle('app:info', () => appInfo(), deny)
+  ipc.handle('app:networkCheck', () => checkAppNetwork((input, options) => net.fetch(input, options)), deny)
   ipc.handle(
     'app:open',
     (_event, link: unknown) => {

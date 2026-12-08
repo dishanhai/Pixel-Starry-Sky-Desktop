@@ -4,12 +4,14 @@ import type { Task } from '../../../../../shared/aosk'
 
 export function EvidenceLink({
   id,
+  label,
   goal,
   reports,
   task,
   reveal,
 }: {
   id: string
+  label?: string
   goal: string
   reports: Report[]
   task: Task | null
@@ -70,11 +72,11 @@ export function EvidenceLink({
   return (
     <button
       type="button"
-      className="mr-1 max-w-full truncate rounded px-1 text-meta text-accent-fg hover:underline"
+      className="max-w-full truncate rounded-md px-1.5 py-1 text-meta text-accent-fg hover:bg-hover"
       title={id}
       onClick={() => reveal(id)}
     >
-      {id}
+      {label ?? id}
     </button>
   )
 }

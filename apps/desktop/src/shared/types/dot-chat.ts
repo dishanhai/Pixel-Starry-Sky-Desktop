@@ -17,6 +17,7 @@ export interface DotChatRead {
 }
 export interface DotCatalogState {
   eligible: boolean
+  retryable?: true
   entries: DotEntry[]
   errors: string[]
   /** 有没看过的新消息的 Dot（键） */

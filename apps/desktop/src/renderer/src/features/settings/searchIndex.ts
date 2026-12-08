@@ -547,6 +547,11 @@ export const SETTINGS_INDEX: SearchEntry[] = [
   { section: 'general', title: allMessages['whatsNew.setting'].zh, keywords: allMessages['settingsSearch.k2'].zh },
   { section: 'general', title: allMessages['update.beta'].zh, keywords: allMessages['settingsSearch.k3'].zh },
   { section: 'chat', title: allMessages['settingsNav.chat'].zh, keywords: allMessages['settingsSearch.k4'].zh },
+  {
+    section: 'chat',
+    title: allMessages['session.codexChanges.setting'].zh,
+    keywords: allMessages['session.codexChanges.settingHint'].zh,
+  },
   { section: 'chat', title: allMessages['turnRail.setting'].zh, keywords: allMessages['settingsSearch.k5'].zh },
   { section: 'assist', title: allMessages['settingsNav.assist'].zh, keywords: allMessages['settingsSearch.k6'].zh },
   {

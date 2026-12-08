@@ -6,6 +6,7 @@ export type AoskInspectorReading =
       updatedAt: number | null
       supervise: boolean
       distill: boolean
+      rules?: { at: number; evidenceCount: number; findingCount: number }
       task: {
         state: string
         mode: string
@@ -18,8 +19,8 @@ export type AoskInspectorReading =
         current: { title: string; state: string } | null
         checkpoint: { at: number; revision: number } | null
       } | null
-      supervision: { model: string; at: number; findings: number; needsUser: number } | null
-      refinement: { model: string; at: number } | null
+      supervision: { model: string | null; requestedModel: string | null; at: number; findings: number; needsUser: number } | null
+      refinement: { model: string | null; requestedModel: string | null; at: number } | null
     }
 
 export interface AoskInspectorBridge {

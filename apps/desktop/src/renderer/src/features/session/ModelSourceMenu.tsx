@@ -51,6 +51,8 @@ import {
   AUTH_ENGINE,
   buildChannelMenu,
   isAuthChannel,
+  isOpenCodeFreeModel,
+  openCodeModelOptions,
   sameTarget,
   menuModelOf,
   splitUnavailable,
@@ -278,9 +280,7 @@ export function ModelSourceMenu({
     current: live.started ? engineId : null,
     platform: catalog,
     selfModels,
-    opencodeModels: openCodeModels?.length
-      ? openCodeModels.map(model => ({ value: model.id }))
-      : undefined,
+    opencodeModels: openCodeModelOptions(openCodeModels),
     providers: menuProviders,
     engines,
     remembered: prefs.executors,
@@ -384,8 +384,11 @@ export function ModelSourceMenu({
   const fixChannel = (g: ChannelGroupView): void => {
     const fix = channelFix(g.state)
     if (g.channel === 'opencode') {
-      onOpenChange(false)
-      settings.openSettings('engines')
+      if (g.state.kind === 'no-models') {
+        live.redetect()
+        return
+      }
+      openChannels()
       return
     }
     if (fix === 'signin') void account.login()
@@ -602,7 +605,9 @@ export function ModelSourceMenu({
           price={info?.price}
           stats={info?.stats}
           customEdited={!!info?.detail}
-          badge={row.selected && longContext ? '1M' : undefined}
+          badge={c === 'opencode' && isOpenCodeFreeModel(row.target.model)
+            ? tr('modelChannels.opencode.free')
+            : row.selected && longContext ? '1M' : undefined}
           meta={rowMeta(c, row, inSearch)}
           query={query}
           selected={row.selected && !expand}

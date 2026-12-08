@@ -72,6 +72,10 @@ export interface EngineCaps {
  */
 export type EngineStatus = 'ready' | 'missing' | 'unauthenticated' | 'outdated' | 'error' | 'unsupported'
 
+export type CodexNativeRemoteResult =
+  | { status: 'ready' | 'unsupported' | 'auth' | 'busy' | 'failed' }
+  | { status: 'code'; code: string; expiresAt: number }
+
 export interface EngineInfo {
   id: EngineId
   /** 显示名，例如「Claude Code」 */

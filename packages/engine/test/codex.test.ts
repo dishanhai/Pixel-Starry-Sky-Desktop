@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CodexAdapter, EngineHost } from '../src'
 import { connectionKind } from '../src/retry'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import {
   AUTO_REVIEW_TEXT,
   GOAL_NO_PROCESS,
@@ -117,6 +119,106 @@ function setup(
   return { adapter, session, log, events, messages, launches }
 }
 describe('Codex app-server adapter', () => {
+  it('keeps a resumed team thread and explicitly marks its unconfirmed tool capability', async () => {
+    const { session, messages } = setup(35, { launch: { version: '0.174.0' } })
+    await host!.send(session.id, '/team on')
+    await wait(() => host!.open(session.id).items.some(i => i.kind === 'notice' && i.text.includes('共享任务池为空')))
+    await new Promise(r => setTimeout(r, 180))
+    await host!.send(session.id, '/team')
+    await wait(() => host!.open(session.id).items.some(i => i.kind === 'notice' && i.text.includes('旧对话不会被重建')))
+    expect(messages().filter(m => m.method === 'thread/start')).toHaveLength(1)
+    expect(messages().find(m => m.method === 'thread/resume').params).not.toHaveProperty('dynamicTools')
+    expect(messages().filter(m => m.method === 'turn/start' || m.method === 'thread/fork')).toHaveLength(0)
+  })
+  it('opens /team from the composer and connects native receipts, member-scoped tools and visible handoffs', async () => {
+    const { session, messages } = setup(60_000, { launch: { version: '0.174.0' }, env: { FAKE_CODEX_TEAM: '1' } })
+    const notice = (text: string) => host!.open(session.id).items.some(i => i.kind === 'notice' && i.text.includes(text))
+    await host!.send(session.id, '/team on')
+    await wait(() => notice('共享任务池为空'))
+    expect(messages().some(m => m.method === 'turn/start')).toBe(false) // /team itself never spends a model turn
+    expect(messages().find(m => m.method === 'thread/start').params.dynamicTools).toContainEqual(expect.objectContaining({ name: 'pixelsky_team' }))
+    await host!.send(session.id, 'team protocol fixture')
+    await wait(() => messages().some(m => m.id === 'team-inbox' && m.result))
+    const result = (tag: string) => messages().find(m => m.id === 'team-' + tag && m.result).result
+    expect(result('forged').success).toBe(false)
+    expect(result('claim').success).toBe(true)
+    expect(JSON.parse(result('send').contentItems[0].text).delivery).toBe('queued')
+    expect(JSON.parse(result('inbox').contentItems[0].text).retrieved[0].sender).toBe('writer')
+    expect(notice('团队回执')).toBe(true)
+    await host!.send(session.id, '/team #1')
+    await wait(() => notice('exact adapter diff'))
+    await host!.send(session.id, '/team messages')
+    await wait(() => notice('native-accepted'))
+    expect(messages().filter(m => m.method === 'turn/start')).toHaveLength(1)
+  })
+
+  it('AOSK uses an independent read-only RPC, preserves a blocked goal and rejects steering', async () => {
+    const goalFile = join(root, 'goal.json')
+    writeFileSync(goalFile, JSON.stringify({
+      threadId: 'fake-thread', objective: 'original goal', status: 'blocked', tokenBudget: null,
+      tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1,
+    }))
+    const { session, messages, events } = setup(60_000, {
+      permissionMode: 'plan', env: { FAKE_CODEX_GOAL_FILE: goalFile },
+    })
+    const id = session.id
+    await host!.sendSupervisionCheck(id, { clientMessageId: 'check', text: '慢 verification' })
+    await wait(() => host!.open(id).queue.some(q => q.id === 'check' && q.delivered))
+    const start = messages().find(m => m.method === 'turn/start')
+    expect(start.params).toMatchObject({
+      clientUserMessageId: 'check', approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly', networkAccess: false },
+    })
+    expect(host!.open(id).items.find(i => i.id === 'check')).toMatchObject({
+      kind: 'user', mode: 'guidance', source: 'aosk-correction', turnId: host!.open(id).turnId,
+    })
+    const next = await host!.send(id, { clientMessageId: 'ordinary', text: 'user message' })
+    await expect(host!.steerQueued(id, next.queueId, host!.open(id).turnId!)).rejects.toThrow()
+    expect(messages().some(m => m.method === 'turn/steer')).toBe(false)
+    await host!.cancelQueued(id, next.queueId)
+    await wait(() => host!.open(id).state === 'idle')
+    expect(host!.open(id).goal?.status).toBe('blocked')
+    expect(messages().some(m => m.method === 'thread/goal/set')).toBe(false)
+    expect(events.some(e => e.kind === 'session' && e.event.type === 'input_ack' && e.event.id === 'check')).toBe(true)
+    await host!.send(id, { clientMessageId: 'after', text: 'user message' })
+    await wait(() => messages().some(m => m.params?.clientUserMessageId === 'after'))
+    expect(messages().find(m => m.params?.clientUserMessageId === 'after')?.params.approvalPolicy).toBe('on-request')
+  })
+
+  it('AOSK declines native approval requests without authorizing an escalation', async () => {
+    const { session, messages, events } = setup(60_000, { permissionMode: 'plan' })
+    await host!.sendSupervisionCheck(session.id, { clientMessageId: 'check', text: '审批' })
+    await wait(() => host!.open(session.id).record.lastOutcome === 'interrupted')
+    expect(messages().find(m => m.id === 'approve')?.result).toEqual({ decision: 'decline' })
+    expect(host!.open(session.id).record.permissionMode).toBe('plan')
+    expect(events.some(e => e.kind === 'session' && e.event.type === 'approval_request')).toBe(false)
+  })
+
+  it('AOSK stops before sending input when a native goal is already active on the thread', async () => {
+    const goalFile = join(root, 'goal.json')
+    writeFileSync(goalFile, JSON.stringify({
+      threadId: 'fake-thread', objective: 'original goal', status: 'active', tokenBudget: null,
+      tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1,
+    }))
+    const { session, messages } = setup(60_000, {
+      permissionMode: 'plan', env: { FAKE_CODEX_GOAL_FILE: goalFile },
+    })
+    await host!.sendSupervisionCheck(session.id, { clientMessageId: 'check', text: 'inspect the receipt' })
+    await wait(() => host!.open(session.id).queue.some(q => q.id === 'check' && q.status === 'failed'))
+    expect(host!.open(session.id).goal?.status).toBe('active')
+    expect(messages().some(m => ['turn/start', 'turn/steer', 'thread/goal/set'].includes(m.method))).toBe(false)
+  })
+
+  it('AOSK quota failures leave a failed receipt without scheduling an ordinary reconnect', async () => {
+    const { session, messages } = setup(60_000, { permissionMode: 'plan' })
+    await host!.sendSupervisionCheck(session.id, { clientMessageId: 'check', text: '额度用完' })
+    await wait(() => host!.open(session.id).record.lastOutcome === 'failed')
+    const item = host!.open(session.id).queue.find(q => q.id === 'check')
+    expect(item).toMatchObject({ status: 'failed', aoskReadOnly: true })
+    expect(item?.reconnect).toBeUndefined()
+    await expect(host!.runQueuedNow(session.id, 'check')).rejects.toThrow('fresh AOSK check')
+    expect(messages().filter(m => m.method === 'turn/start')).toHaveLength(1)
+  })
+
   it('opens the first turn without an account quota RPC or duplicate account/config reads', async () => {
     const { session, messages } = setup(10_000, {
       env: {
@@ -814,6 +916,33 @@ describe('Codex app-server adapter', () => {
     await wait(() => host!.open(gateway.session.id).items.some(i => i.kind === 'turn_stats'))
     expect(providers(gateway.messages).at(-1)).toEqual(['thread/start', 'pixelsky-custom'])
   })
+  it('reports and renames the actual current conversation without replacing an active turn', async () => {
+    const { session, launches, messages } = setup(10_000)
+    await host!.send(session.id, '把当前对话标题改成「缓停 · 配方验收」')
+    await wait(() => host!.open(session.id).state === 'running' && launches().some(args => args.some(x => x.includes('mcp_servers.pixelsky_live_todo'))))
+    await wait(() => messages().some(m => m.method === 'turn/start'))
+    const args = launches().find(a => a.some(x => x.includes('mcp_servers.pixelsky_live_todo')))!
+    const url = /"(http:[^"]+)"/.exec(args.find(x => x.includes('mcp_servers.pixelsky_live_todo'))!)![1]!
+    const client = new Client({ name: 'live-title-test', version: '1' })
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(url)))
+      const invoke = (title?: string) => client.callTool({
+        name: 'conversation_title', arguments: title === undefined ? {} : { title },
+      })
+      const before = host!.open(session.id)
+      expect(await invoke('子任务抢改标题')).toMatchObject({ isError: true })
+      expect(await invoke('缓停 · 配方验收')).toMatchObject({ isError: false, content: [{ text: '{"title":"缓停 · 配方验收"}' }] })
+      const after = host!.open(session.id)
+      expect(after.record).toMatchObject({ title: '缓停 · 配方验收', titleEdited: true, engineSessionId: before.record.engineSessionId })
+      expect(after.turnId).toBe(before.turnId)
+      expect(after.items).toContainEqual(expect.objectContaining({ kind: 'notice', text: '对话标题已更新：缓停 · 配方验收' }))
+      expect(await invoke()).toMatchObject({ isError: false, content: [{ text: '{"title":"缓停 · 配方验收"}' }] })
+      expect(await invoke('缓停 · 配方验收')).toMatchObject({ isError: true })
+      expect(messages().filter(m => m.method === 'turn/start')).toHaveLength(1)
+    } finally {
+      await client.close()
+    }
+  })
   it('经网关的线程在 Codex 里改名带上「[像素星空]」前缀，跟着标题改；自己账号的不改名', async () => {
     const names = (messages: () => { method?: string; params?: Record<string, unknown> }[]) =>
       messages()
@@ -905,14 +1034,15 @@ describe('Codex app-server adapter', () => {
 
   it('线程刚才被占着、一会儿就放了（占用的进程退了）：重试后接上原线程，不报 resume.live、不开新线程', async () => {
     const lockedFile = join(root, 'locked')
-    const { session, messages } = setup(50, { env: { FAKE_CODEX_LOCKED_FILE: lockedFile } })
+    const { session, messages } = setup(50, {
+      env: { FAKE_CODEX_LOCKED_FILE: lockedFile, FAKE_CODEX_RELEASE_LOCK_ON_REJECTION: '1' },
+    })
     await host!.send(session.id, 'first')
     await wait(() => host!.open(session.id).items.some(i => i.kind === 'turn_stats'))
     const oldId = host!.open(session.id).record.engineSessionId
     await new Promise(r => setTimeout(r, 150))
     resumeRetry.delaysMs = [200, 200]
     writeFileSync(lockedFile, '')
-    setTimeout(() => rmSync(lockedFile, { force: true }), 150)
     await host!.send(session.id, 'second')
     await wait(() => host!.open(session.id).items.filter(i => i.kind === 'turn_stats').length === 2)
     expect(host!.open(session.id).queue.some(q => q.error)).toBe(false)
@@ -1882,7 +2012,7 @@ describe('Codex app-server adapter', () => {
     )
     expect(host!.open(session.id).items.some(i => i.kind === 'notice' && i.text.includes('不在这条线路里'))).toBe(false)
   })
-  it('migrates legacy Agnes to suggestion at dispatch, without injecting parent-turn instructions', async () => {
+  it('migrates legacy Agnes to suggestion and supplies visible context only at dispatch', async () => {
     const { session, adapter, messages } = setup(60_000, {
       env: { FAKE_CODEX_PROVIDER: 'openai', FAKE_AGNES_DISPATCH_TRUSTED: '1' },
       launch: {
@@ -1898,7 +2028,7 @@ describe('Codex app-server adapter', () => {
       text: '{"difficulty":"medium","model":"fake-plain"}',
       usage: null,
     })
-    await host!.send(session.id, 'ordinary confidential parent message')
+    await host!.send(session.id, 'ordinary visible parent context')
     await wait(() => host!.open(session.id).state === 'idle')
     expect(evaluate).not.toHaveBeenCalled()
     await host!.send(session.id, 'test native delegation')
@@ -1908,7 +2038,7 @@ describe('Codex app-server adapter', () => {
     expect(prompt).toContain('Review the tiny parser only')
     expect(prompt).toContain('fake-plain')
     expect(prompt).not.toContain('fake-codex')
-    expect(prompt).not.toContain('ordinary confidential parent message')
+    expect(prompt).toContain('ordinary visible parent context')
     expect(messages().filter(m => m.method === 'thread/inject_items')).toHaveLength(0)
     expect(
       messages()
@@ -1947,8 +2077,8 @@ describe('Codex app-server adapter', () => {
     expect(evaluate).toHaveBeenCalledOnce()
     const text = evaluate.mock.calls[0][0].prompt
     expect(text).toContain('Review the tiny parser only')
-    expect(text).not.toContain('ordinary parent message')
-    expect(text).not.toContain('test native delegation')
+    expect(text).toContain('ordinary parent message')
+    expect(text).toContain('test native delegation')
   })
 
   it('uses configured local rules at dispatch without calling any remote evaluator', async () => {

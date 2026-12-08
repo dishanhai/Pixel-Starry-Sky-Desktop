@@ -3,7 +3,7 @@
   "version": "0.9.25-beta",
   "private": true,
   "description": "像素星空桌面端",
-  "homepage": "https://github.com/xiaoheoxo/Pixel-Starry-Sky-Desktop",
+  "homepage": "https://github.com/dishanhai/Pixel-Starry-Sky-Desktop",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "node scripts/dev.mjs",

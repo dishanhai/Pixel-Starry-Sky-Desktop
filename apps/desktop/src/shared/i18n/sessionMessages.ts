@@ -21,6 +21,13 @@ export const sessionMessages = {
   },
   'turnRail.on': { zh: '显示', en: 'Show' },
   'turnRail.off': { zh: '关闭', en: 'Off' },
+  'session.codexChanges.setting': { zh: 'Codex 变更显示', en: 'Codex change display' },
+  'session.codexChanges.settingHint': {
+    zh: '切换执行中的变更入口：输入框上方的原生悬浮球，或底部状态行里的当前变更条。',
+    en: 'Show changes during a turn in the native pill above the composer or the current bar in the status row.',
+  },
+  'session.codexChanges.pill': { zh: '原生悬浮球', en: 'Native pill' },
+  'session.codexChanges.bar': { zh: '当前变更条', en: 'Current bar' },
   // 一轮一张改动卡片，按子智能体分组（GitHub #40，docs/ui/subagent-changes.md）
   'session.changes.mainAgent': { zh: '主智能体', en: 'Main agent' },
   'session.changes.collapse': { zh: '收起文件列表', en: 'Collapse file list' },

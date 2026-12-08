@@ -68,6 +68,7 @@ export type {
   EngineEvent,
   EngineId,
   EngineInfo,
+  CodexNativeRemoteResult,
   EngineLocalConfig,
   EngineModel,
   EngineStatus,

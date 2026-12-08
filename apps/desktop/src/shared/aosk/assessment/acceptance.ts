@@ -1,6 +1,8 @@
 import type { Item } from '@pixelsky/protocol'
 import type { Stage } from '..'
 import type { AoskEvidence, AoskEntry } from '../../types/ai'
+import { commandScope, outstandingFailures, turnItems } from '../observe'
+import { stripAcceptanceLabel } from '../planning'
 import { publicEvidence } from './evidence'
 
 interface Check {
@@ -11,30 +13,48 @@ interface Check {
 
 /** Fail closed on compound, subjective, truncated or out-of-stage evidence. */
 export function exactChecks(stage: Stage, items: readonly Item[]): Check[] {
-  if (!stage.acceptance.length || stage.acceptance.length > 12) return []
+  if (!stage.turnId || !stage.acceptance.length || stage.acceptance.length > 12) return []
+  const turn = turnItems(items, stage.turnId)
+  // Recheck the native turn, not just saved success ids. Older projected stages
+  // may already have discarded a failure from a different workspace.
+  if (!turn.length || outstandingFailures(turn).size) return []
   const allowed = new Set(stage.evidence)
-  const bound = items.filter(i => allowed.has(i.id) && !i.cut)
   const checks: Check[] = []
   for (const [index, criterion] of stage.acceptance.entries()) {
-    const value = criterion.trim().replace(/^(?:验收(?:条件)?|acceptance(?: criterion)?)\s*[:：]\s*/i, '')
+    const value = stripAcceptanceLabel(criterion)
     const command =
       /^(?:运行\s*|执行\s*|run\s+)?\x60([^\x60\n]+)\x60\s*(?:成功|通过|退出码\s*(?:为|=)?\s*0|(?:passes|succeeds|exits? (?:with )?(?:code )?0))?[.。]?$/i.exec(
         value,
       )
     const reply =
       /^(?:仅(?:返回|回复|输出)|(?:reply|return|output) exactly)\s*[:：]?\s*\x60([^\x60\n]+)\x60[.。]?$/i.exec(value)
-    const item = command
-      ? bound.findLast(
-          i => i.kind === 'command' && i.command.trim() === command[1] && i.status === 'completed' && i.exitCode === 0,
-        )
-      : reply
-        ? bound.findLast(i => i.kind === 'assistant' && i.status === 'completed' && i.text.trim() === reply[1])
-        : undefined
-    const record = item && publicEvidence(item)
-    if (!record) return []
-    const id = 'acceptance-' + index
-    if (allowed.has(id)) return []
-    checks.push({ id, criterion, receipt: { ...record, kind: 'checkPassed' } })
+    const receipts = new Map<string, Item>()
+    if (command) {
+      for (const i of turn) {
+        if (i.kind !== 'command' || i.command?.trim() !== command[1]) continue
+        const scope = commandScope(i)
+        if (!scope) return []
+        receipts.set(scope, i)
+      }
+    } else if (reply) {
+      const item = turn.findLast(i => i.kind === 'assistant' && i.status === 'completed' && i.text.trim() === reply[1])
+      if (item) receipts.set('reply', item)
+    }
+    if (!receipts.size) return []
+    let n = 0
+    for (const item of receipts.values()) {
+      if (
+        !allowed.has(item.id) ||
+        item.cut ||
+        (item.kind === 'command' && (item.status !== 'completed' || item.exitCode !== 0))
+      )
+        return []
+      const record = publicEvidence(item)
+      const id = 'acceptance-' + index + (n ? '-' + n : '')
+      if (!record || allowed.has(id) || checks.length === 12) return []
+      checks.push({ id, criterion, receipt: { ...record, kind: 'checkPassed' } })
+      n++
+    }
   }
   return checks
 }

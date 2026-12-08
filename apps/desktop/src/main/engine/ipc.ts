@@ -293,6 +293,10 @@ export async function initEngine(ctx: AppContext): Promise<void> {
     copyPath: async (projectId, copyId) => ctx.projectTools?.copyPath(projectId, copyId),
     projectTools: () => ctx.projectTools ?? undefined,
   }
+  ipc.handle('engine:codexNativeRemote', (_e, action: unknown) => {
+    if (action !== 'start' && action !== 'pair') return { status: 'unsupported' }
+    return h.codexNativeRemote(action)
+  })
   ipc.handle('engine:handoffCodexToMobile', (_e, sessionId) => {
     if (typeof sessionId !== 'string' || !sessionId || machineOf(sessionId) !== 'local') return 'unsupported'
     return h.handoffCodexToMobile(sessionId)

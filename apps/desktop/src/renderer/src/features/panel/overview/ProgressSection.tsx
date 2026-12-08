@@ -1,4 +1,4 @@
-// 概况 › 进度。运行中进度卡片自己 portal 进来（overviewSlot.ts，SessionView），这里只管这一轮结束后的那一句总结
+// The live progress card docks in its own conversation; this section shows the last completed plan.
 import { useMemo } from 'react'
 import { List } from 'lucide-react'
 import { useI18n } from '@/i18n/I18nProvider'
@@ -29,7 +29,7 @@ export function ProgressSection({ sessionId, active }: SectionProps) {
     <Section
       id="progress"
       icon={List}
-      title={tr('session.progress.title')}
+      title={tr('overview.nativePlan')}
       summary={tr('overview.lastTurnPlan', { plan: text })}
     >
       <div title={tr('overview.planInTurn')} className={SECTION_ROW_STATIC}>

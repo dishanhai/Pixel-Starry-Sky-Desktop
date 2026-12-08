@@ -8,6 +8,8 @@ import {
   channelState,
   executorKey,
   executorsFor,
+  isOpenCodeFreeModel,
+  openCodeModelOptions,
   parseExecutorMemory,
   parseNewTask,
   pickExecutor,
@@ -310,6 +312,26 @@ describe('菜单（§2.3）', () => {
       state: { kind: 'ready' },
       rows: [{ target: { model: 'provider/model' }, candidates: ['opencode'], pick: { engine: 'opencode' } }],
     })
+  })
+
+  it('keeps OpenCode free-first without adding a hardcoded model or paid fallback', () => {
+    const models = ['openai/paid', 'opencode/unrecognized-free', 'opencode-go/temporary-free', 'custom/not-free']
+    const openCodeEngine = { id: 'opencode' as const, status: 'ready' as const, message: null }
+    const config = { engines: [...engines({}), openCodeEngine] }
+    expect(buildChannelMenu(input(config)).find(g => g.channel === 'opencode')).toMatchObject({
+      state: { kind: 'loading' },
+      rows: [],
+    })
+    expect(buildChannelMenu(input({ ...config, opencodeModels: [] })).find(g => g.channel === 'opencode')).toMatchObject({
+      state: { kind: 'no-models' },
+      rows: [],
+    })
+    const options = openCodeModelOptions(models.map(id => ({ id })))
+    const group = buildChannelMenu(input({ ...config, opencodeModels: options })).find(g => g.channel === 'opencode')
+    expect(group?.rows.map(r => r.target.model)).toEqual([models[1], models[2], models[0], models[3]])
+    expect(group?.rows.every(r => r.pick.engine === 'opencode')).toBe(true)
+    expect(isOpenCodeFreeModel('custom/not-free')).toBe(false)
+    expect(isOpenCodeFreeModel('opencode/name-without-marker')).toBe(false)
   })
 })
 

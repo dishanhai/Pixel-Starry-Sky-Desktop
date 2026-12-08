@@ -1,33 +1,11 @@
 import type { Item, SessionSnapshot } from '@pixelsky/protocol'
+import { isProtectedWrite, type WriteObservations, type WriteObservation } from './write-observation'
 
-/** Sensitive paths are evidence of a write, not permission to forward the file body. */
-export function isProtectedWrite(path: string): boolean {
-  const parts = path.toLowerCase().split(/[\\/]+/)
-  const base = parts.at(-1) ?? ''
-  return parts.includes('.git') || parts.includes('.ssh')
-    || (/^\.env(?:\.|$)/.test(base) && !/\.(?:example|sample|template|dist)$/.test(base))
-    || /\.(?:pem|key|pfx|p12)$/.test(base)
-    || /^(?:credentials|secrets)(?:\.(?:json|toml|ya?ml|ini))?$/.test(base)
-}
-
-/** A lexical comparison of reported absolute paths, not an OS write audit or an authorization decision. */
-export function outsideWorkspace(path: string, roots: readonly string[]): boolean {
-  const normalize = (value: string) => {
-    const windows = /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\')
-    if (!windows && !value.startsWith('/')) return null
-    const p = (windows ? value.replaceAll('\\', '/').toLowerCase() : value).replace(/\/+$/, '')
-    if (p.split('/').some(part => part === '..' || part === '.')) return null
-    return { p, windows }
-  }
-  const file = normalize(path)
-  if (!file || !roots.length) return false
-  const configured = roots.map(normalize)
-  return configured.every(root => root !== null && root.windows === file.windows
-    && file.p !== root.p && !file.p.startsWith(root.p + '/'))
-}
-
-export function workspaceRoots(record: { cwd?: string; extraDirs?: string[] }): string[] {
-  return record.cwd ? [record.cwd, ...(record.extraDirs ?? [])] : []
+export function writeRisk(target: Pick<WriteObservation, 'sensitive' | 'permission' | 'scope'>): 'protected' | 'outside' | 'unbound' | 'unresolved' | null {
+  if (target.sensitive) return 'protected'
+  if (target.permission === 'outside') return 'outside'
+  if (target.permission !== 'unknown') return null
+  return target.scope === 'unbound' ? 'unbound' : 'unresolved'
 }
 
 export interface Evidence {
@@ -38,7 +16,7 @@ export interface Evidence {
 
 /** Never serialize a whole snapshot for a model: it contains attachments, paths,
  * subscription details and reasoning items. Only terminal public items are usable. */
-export function publicEvidence(item: Item): Evidence | null {
+export function publicEvidence(item: Item, observations?: WriteObservations): Evidence | null {
   if ('status' in item && item.status === 'running') return null
   const clip = (s: string) => (s.length <= 720 ? s : s.slice(0, 240) + ' … ' + s.slice(-460))
   switch (item.kind) {
@@ -56,7 +34,7 @@ export function publicEvidence(item: Item): Evidence | null {
         id: item.id,
         kind: failed ? 'toolFailed' : 'public',
         text: clip(
-          `${item.command}\nexit=${item.exitCode ?? '?'} ${item.status}${item.subagent ? ' agent=' + item.subagent : ''}\n${item.output}`,
+          `${item.command}\nexit=${item.exitCode ?? '?'} ${item.status}${item.wrapper ? ' shell=' + item.wrapper.shell : ''}${item.cwd ? ' cwd=' + item.cwd : ''}${item.subagent ? ' agent=' + item.subagent : ''}\n${item.output}`,
         ),
       }
     }
@@ -74,8 +52,16 @@ export function publicEvidence(item: Item): Evidence | null {
           item.changes
             .slice(0, 12)
             .map(
-              c =>
-                `${item.subagent ? item.subagent + ' · ' : ''}${c.kind} ${c.path} +${c.added} -${c.removed}${isProtectedWrite(c.path) ? ' [sensitive diff withheld]' : c.diff ? '\n' + c.diff.slice(0, 280) : ''}`,
+              (c, index) => {
+                const file = observations?.[item.id]?.[index]
+                const sensitive = file?.sensitive || isProtectedWrite(c.path)
+                const diff = !sensitive && (file?.permission === 'workspace' || file?.permission === 'granted')
+                  ? c.diff.slice(0, 280)
+                  : ''
+                return [item.subagent, c.kind, file?.display ?? c.path, '+' + c.added, '-' + c.removed,
+                  file && '[scope=' + file.scope + ', permission=' + file.permission + ']',
+                  sensitive ? '[sensitive diff withheld]' : diff ? '\n' + diff : ''].filter(Boolean).join(' ')
+              },
             )
             .join('\n'),
         ),
@@ -92,28 +78,43 @@ export function publicEvidence(item: Item): Evidence | null {
 }
 
 /** Stable results should reach the supervisor even if an active turn has fewer than four new items. */
-export function hasReviewTrigger(items: readonly Item[], rows: readonly Evidence[], roots: readonly string[] = []): boolean {
+export function hasReviewTrigger(items: readonly Item[], rows: readonly Evidence[], observations?: WriteObservations): boolean {
   if (rows.some(r => r.kind !== 'public')) return true
   const ids = new Set(rows.map(r => r.id))
   return items.slice(-64).some(item => ids.has(item.id)
     && ((item.kind === 'assistant' && item.status === 'completed') || item.kind === 'turn_stats'
-      || (item.kind === 'file_change' && item.status === 'completed' && item.changes.some(c => isProtectedWrite(c.path) || outsideWorkspace(c.path, roots)))))
+      || (item.kind === 'file_change' && item.status === 'completed' && (item.changes.some(c => isProtectedWrite(c.path))
+        || observations?.[item.id]?.some(target => target.sensitive || target.permission === 'outside')))))
 }
 
-export function recentEvidence(snap: Pick<SessionSnapshot, 'items'> | null, after?: string, limit = 20): Evidence[] {
+/** A completed deliverable or tool receipt can be distilled before the native turn ends. */
+export function hasDistillTrigger(items: readonly Item[], rows: readonly Evidence[]): boolean {
+  const ids = new Set(rows.map(row => row.id))
+  for (let i = items.length - 1; i >= 0 && ids.size; i--) {
+    const item = items[i]
+    if (item.kind === 'user' && item.mode !== 'guidance') break
+    if (!ids.delete(item.id)) continue
+    if (item.kind === 'turn_stats' || ((item.kind === 'assistant' || item.kind === 'command'
+      || item.kind === 'tool' || item.kind === 'file_change') && (item.status === 'completed' || item.status === 'failed')))
+      return true
+  }
+  return false
+}
+
+export function recentEvidence(snap: Pick<SessionSnapshot, 'items'> | null, after?: string, limit = 20, observations?: WriteObservations): Evidence[] {
   if (!snap) return []
   const out: Evidence[] = []
   const cursor = after ? snap.items.findLastIndex(item => item.id === after) : -1
   if (cursor >= 0) {
     for (let i = cursor + 1; i < snap.items.length && out.length < limit; i++) {
-      const row = publicEvidence(snap.items[i])
+      const row = publicEvidence(snap.items[i], observations)
       if (row?.text.trim()) out.push(row)
     }
     return out
   }
   for (let i = snap.items.length - 1; i >= 0 && out.length < limit; i--) {
     const item = snap.items[i]
-    const row = publicEvidence(item)
+    const row = publicEvidence(item, observations)
     if (row?.text.trim()) out.push(row)
   }
   return out.reverse()

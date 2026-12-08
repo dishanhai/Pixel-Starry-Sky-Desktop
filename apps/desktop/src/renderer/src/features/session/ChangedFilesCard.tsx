@@ -23,6 +23,8 @@ import { isDemo, projects } from '@/data'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { useAppMode } from '@/features/coding/mode'
 import { openCodeDiff } from '@/features/coding/editor'
+import { displayChangePath } from '@/features/coding/ai/turnChangesModel'
+import { useChangeWorkspace } from './useChangeWorkspace'
 
 /** 超过这么多个文件：列表限高，在卡片里滚（docs/ui/changes-card-collapse.md） */
 const MANY_FILES = 8
@@ -67,6 +69,7 @@ export function ChangedFilesCard({
   const comingSoon = useComingSoon()
   const toast = useToast()
   const code = useAppMode() === 'code'
+  const root = useChangeWorkspace(target)
   const [error, setError] = useState('')
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set())
   /** 「审查 ▾」的菜单位置；null 是没开 */
@@ -94,6 +97,7 @@ export function ChangedFilesCard({
   /** 一个文件一行；prefix 区分分组（同一个文件可能在两组里），展开状态按它记 */
   const fileRow = (f: ChangedFile, prefix: string) => {
     const path = f.dir + f.name
+    const label = displayChangePath(root, path)
     const reverted = !!undo?.reverted.has(path)
     const ref = target ?? (isDemo && projects[0] ? { projectId: projects[0].id } : null)
     const openInEditor = (): void => {
@@ -134,8 +138,8 @@ export function ChangedFilesCard({
             title={
               diffs.length
                 ? `${tr(expanded ? 'session.ChangedFilesCard.hideChanges' : 'session.ChangedFilesCard.showChanges')}
-${path}${ref && !isRemoteRef(ref) ? `\n${tr('path.hintDiff')}` : ''}`
-                : pathHint(ref, path)
+${label}${ref && !isRemoteRef(ref) ? `\n${tr('path.hintDiff')}` : ''}`
+                : pathHint(ref, label)
             }
             disabled={!diffs.length && !ref}
             data-path={path}
@@ -159,8 +163,7 @@ ${path}${ref && !isRemoteRef(ref) ? `\n${tr('path.hintDiff')}` : ''}`
                 reverted && 'text-fg-faint line-through',
               )}
             >
-              <span className={reverted ? undefined : 'text-fg-muted'}>{f.dir}</span>
-              <span className={reverted ? undefined : 'text-fg'}>{f.name}</span>
+              {label}
             </span>
             <DiffStat
               added={f.added}
@@ -202,7 +205,7 @@ ${path}${ref && !isRemoteRef(ref) ? `\n${tr('path.hintDiff')}` : ''}`
             <IconButton
               icon={SquareArrowOutUpRight}
               label={tr('session.ChangedFilesCard.openInEditor')}
-              title={pathHint(ref, path)}
+              title={pathHint(ref, label)}
               size={26}
               iconSize={14}
               {...iconClick}

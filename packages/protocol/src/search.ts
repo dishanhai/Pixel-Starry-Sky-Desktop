@@ -132,9 +132,9 @@ export function itemSearchMatch(item: Item, terms: readonly string[], scope: Sea
   const fields: Array<[string, unknown]> = []
   let kind: SearchKind
   if (scope === 'all' || scope === 'messages') {
-    if (item.kind === 'user' || item.kind === 'assistant' || item.kind === 'notice') {
-      kind = item.kind
-      fields.push([item.kind === 'user' ? '用户消息' : item.kind === 'assistant' ? '助手回复' : '系统提示', item.text])
+    if (item.kind === 'user' || item.kind === 'assistant' || item.kind === 'notice' || item.kind === 'aosk') {
+      kind = item.kind === 'aosk' ? 'notice' : item.kind
+      fields.push([item.kind === 'user' ? '用户消息' : item.kind === 'assistant' ? '助手回复' : item.kind === 'aosk' ? 'AOSK' : '系统提示', item.text])
     } else if (scope === 'messages') return null
     else kind = 'tool'
   } else kind = 'tool'

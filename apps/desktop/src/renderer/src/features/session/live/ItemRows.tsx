@@ -102,6 +102,15 @@ export function UserBubble({ item, actions }: { item: ItemOf<'user'>; actions?: 
         {shortDateTime(item.createdAt)}
       </span>
     ) : null
+  if (item.source === 'aosk-correction')
+    return (
+      <details data-aosk-check-request className="min-w-0 rounded-md border border-line-subtle px-2 py-1.5 text-meta text-fg-secondary">
+        <summary className="cursor-pointer rounded-sm focus-visible:outline focus-visible:outline-accent">
+          {tr('aosk.message.checkRequest')}
+        </summary>
+        <p className="my-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text}</p>
+      </details>
+    )
   if (item.mode === 'guidance')
     return (
       <div className="min-w-0 border-l border-accent-line pl-3 text-list break-words whitespace-pre-wrap text-fg-muted">

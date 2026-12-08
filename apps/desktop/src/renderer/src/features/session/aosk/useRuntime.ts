@@ -12,7 +12,8 @@ type Edit = (previous: MonitorRecord) => MonitorRecord
  * A dispatch intent reaches disk before we send anything to an agent. */
 export function useRuntime(id: string | null) {
   const [record, setRecord] = useState<MonitorRecord>(emptyRecord)
-  const [ready, setReady] = useState(false)
+  const [readyId, setReadyId] = useState<string | null>(null)
+  const ready = id !== null && readyId === id
   const [error, setError] = useState('')
   const ref = useRef({ data: emptyRecord(), revision: 0, live: true, loaded: false, pending: Promise.resolve() })
   const completion = useRef<Extract<EngineEvent, { type: 'turn_completed' }> | undefined>(undefined)
@@ -21,6 +22,8 @@ export function useRuntime(id: string | null) {
     const ctx = ref.current
     let active = true
     ctx.live = true
+    ctx.loaded = false
+    setReadyId(null)
     if (id)
       void window.pixelsky?.aosk.watch(id, true).catch(e => {
         if (active) setError(String(e))
@@ -28,12 +31,18 @@ export function useRuntime(id: string | null) {
     const off =
       id &&
       window.pixelsky?.engine.onEvent(e => {
+        if (e.kind === 'session' && e.sessionId === id && e.event.type === 'item_completed'
+          && e.event.item.kind === 'aosk' && e.event.item.role === 'correction') void reload().catch(() => {})
         if (e.kind === 'session' && e.sessionId === id && e.event.type === 'turn_completed') {
           completion.current = e.event
           const snapshot = getEngineState().snapshots[id]
           if (snapshot) reconcile(snapshot)
         }
       })
+    const rechecked = (event: Event) => {
+      if (id && (event as CustomEvent<string>).detail === id) void reload().catch(() => {})
+    }
+    window.addEventListener('pixelsky:aosk-rechecked', rechecked)
     if (id)
       void window.pixelsky?.aosk
         .load(id)
@@ -45,7 +54,7 @@ export function useRuntime(id: string | null) {
           ctx.revision = result?.revision ?? 0
           ctx.loaded = true
           setRecord(data)
-          setReady(true)
+          setReadyId(id)
         })
         .catch(e => {
           if (ctx.live) setError(String(e))
@@ -53,6 +62,7 @@ export function useRuntime(id: string | null) {
     return () => {
       active = false
       ctx.live = false
+      window.removeEventListener('pixelsky:aosk-rechecked', rechecked)
       if (off) off()
       if (id) void window.pixelsky?.aosk.watch(id, false).catch(() => {})
     }

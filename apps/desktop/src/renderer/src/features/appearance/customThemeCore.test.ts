@@ -46,10 +46,20 @@ describe('基础配色表', () => {
       light: blocks.find(b => b.sel.includes("[data-palette-preview='default']") && !b.sel.includes('dark'))!.vars,
       dark: blocks.find(b => b.sel.includes("[data-theme='dark'] [data-palette-preview='default']"))!.vars,
     }
+    // Preserve the archived base of saved custom themes while improving the built-in default.
+    const archived = { light: { 'text-muted': '#777872' },
+      dark: { 'text-muted': '#9c9a92' } }
+    for (const mode of ['light', 'dark'] as const) {
+      for (const key of ['text-muted', 'text-faint'] as const) {
+        if (key === 'text-muted') expect(BASE_COLORS.default[mode][key]).toBe(archived[mode][key])
+        for (const bg of ['bg-app', 'bg-panel', 'bg-popover', 'bg-surface'])
+          expect(contrast(defaults[mode][key], defaults[mode][bg]), mode + ' ' + key + ' ' + bg).toBeGreaterThanOrEqual(4.5)
+      }
+    }
     for (const id of PALETTES) {
       const file = id === 'default' ? defaults : presetFile(id)
       for (const mode of ['light', 'dark'] as const) {
-        for (const key of THEME_COLOR_KEYS)
+        for (const key of THEME_COLOR_KEYS.filter(key => id !== 'default' || !(key in archived[mode])))
           expect(BASE_COLORS[id][mode][key], `${id} ${mode} ${key}`).toBe(file[mode][key])
         if (id === 'default') continue
         for (const [key, value] of Object.entries(BASE_EXTRAS[id]![mode]))

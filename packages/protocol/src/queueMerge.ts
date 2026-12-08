@@ -16,6 +16,7 @@ export const sameQueueSettings = (a: QueueSettings, b: QueueSettings): boolean =
 const mergeable = (q: QueuedMessage): boolean =>
   q.status === 'queued' &&
   q.mode === 'normal' &&
+  !q.aoskReadOnly &&
   !q.held &&
   !q.direct &&
   !q.reconnect &&

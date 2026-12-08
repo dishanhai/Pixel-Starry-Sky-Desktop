@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,6 +8,7 @@ import type { run } from '../src/exec'
 
 const pluginId = 'pixelsky-agnes-dispatch@pixelsky-agnes-builtin'
 const bundle = realpathSync(fileURLToPath(new URL('../assets/agnes-dispatch/', import.meta.url)))
+const version: string = JSON.parse(readFileSync(join(bundle, '.codex-plugin', 'plugin.json'), 'utf8')).version
 const trusted = {
   source: 'plugin',
   pluginId,
@@ -44,7 +45,7 @@ describe('Agnes built-in registration', () => {
       .mockResolvedValueOnce(result({ marketplaces: [] }))
       .mockResolvedValueOnce(result({ marketplaceName: 'pixelsky-agnes-builtin' }))
       .mockResolvedValueOnce(result({ installed: [] }))
-      .mockResolvedValueOnce(result({ pluginId, version: '0.1.4' }))
+      .mockResolvedValueOnce(result({ pluginId, version }))
     await Promise.all([
       registerBundledDispatch(launcher, env, bundle, cmd),
       registerBundledDispatch(launcher, env, bundle, cmd),
@@ -69,7 +70,7 @@ describe('Agnes built-in registration', () => {
         stderr: "error: unexpected argument '--marketplace' found",
         error: 'exit 2',
       })
-      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.4' }] }))
+      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version }] }))
     await expect(registerBundledDispatch(launcher, env, bundle, cmd)).resolves.toEqual({ replaced: null })
     expect(cmd.mock.calls.slice(1).map(([, args]) => args)).toEqual([
       ['plugin', 'list', '--marketplace', 'pixelsky-agnes-builtin', '--json'],
@@ -81,8 +82,8 @@ describe('Agnes built-in registration', () => {
     const cmd = vi
       .fn<typeof run>()
       .mockResolvedValueOnce(result({ marketplaces: [recognized] }))
-      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.3' }] }))
-      .mockResolvedValueOnce(result({ pluginId, version: '0.1.4' }))
+      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.4' }] }))
+      .mockResolvedValueOnce(result({ pluginId, version }))
     await registerBundledDispatch(launcher, env, bundle, cmd)
     expect(cmd.mock.calls[2][1]).toEqual(['plugin', 'add', pluginId, '--json'])
   })
@@ -98,7 +99,7 @@ describe('Agnes built-in registration', () => {
           .mockResolvedValueOnce(result({ marketplaces: [{ ...recognized, root: old }] }))
           .mockResolvedValueOnce(result({ removed: true }))
           .mockResolvedValueOnce(result({ marketplaceName: 'pixelsky-agnes-builtin' }))
-          .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.4' }] }))
+          .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version }] }))
         await expect(registerBundledDispatch(launcher, env, bundle, cmd)).resolves.toEqual({ replaced: old })
         expect(cmd.mock.calls.slice(1, 3).map(([, args]) => args)).toEqual([
           ['plugin', 'marketplace', 'remove', 'pixelsky-agnes-builtin', '--json'],
@@ -126,7 +127,7 @@ describe('Agnes built-in registration', () => {
       .mockResolvedValueOnce(result({ marketplaces: [git] }))
       .mockResolvedValueOnce(result({ removed: true }))
       .mockResolvedValueOnce(result({ marketplaceName: 'pixelsky-agnes-builtin' }))
-      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.4' }] }))
+      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version }] }))
     await expect(registerBundledDispatch(launcher, env, bundle, agreed, 'https://x/fork')).resolves.toEqual({
       replaced: 'https://x/fork',
     })
@@ -136,7 +137,7 @@ describe('Agnes built-in registration', () => {
     const cmd = vi
       .fn<typeof run>()
       .mockResolvedValueOnce(result({ marketplaces: [{ name: 'pixelsky-agnes-builtin', root: bundle }] }))
-      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.4' }] }))
+      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version }] }))
     await expect(registerBundledDispatch(launcher, env, bundle, cmd)).resolves.toEqual({ replaced: null })
     expect(cmd).toHaveBeenCalledTimes(2)
   })
@@ -150,7 +151,7 @@ describe('Agnes built-in registration', () => {
       .mockResolvedValueOnce(result({ removed: true }))
       .mockResolvedValueOnce(result({ marketplaces: [] }))
       .mockResolvedValueOnce(result({ marketplaceName: 'pixelsky-agnes-builtin' }))
-      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.4' }] }))
+      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version }] }))
     await expect(registerBundledDispatch(launcher, env, bundle, cmd)).resolves.toEqual({ replaced: 'D:\\old\\agnes' })
     expect(cmd.mock.calls[1][1]).toEqual(['plugin', 'marketplace', 'remove', 'pixelsky-agnes-builtin', '--json'])
   })

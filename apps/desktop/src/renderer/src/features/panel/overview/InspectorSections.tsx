@@ -11,6 +11,10 @@ import { replyStatParts } from '@/features/session/turnStatsData'
 import { contextNumber } from '@/features/session/contextData'
 import { formatDuration, phaseViews, RUN_STATE_LABEL } from '@/features/session/live/agentTrace'
 import { locateApproval } from '@/features/session/live/approvals/focus'
+import { navigateToItem } from '@/features/search/navigation'
+import { displayChangePath } from '@/features/coding/ai/turnChangesModel'
+import { useChangeWorkspace } from '@/features/session/useChangeWorkspace'
+import { isTimelineItem, timelineEntries, type TimelineEntry } from './timeline'
 import { NOTE, Pill, Section, SectionLink } from './Section'
 import { inspectorAgentState, inspectorQueue, type AgentDisplay } from './inspectorModel'
 import type { SectionProps } from './OverviewPanel'
@@ -105,7 +109,7 @@ export function InspectorRouting({ sessionId, active }: SectionProps) {
       id="routing"
       icon={Cpu}
       title={tr('overview.inspectorRouting')}
-      summary={reported ?? unconfirmed()}
+      summary={reported ?? execution?.model ?? record.model ?? unconfirmed()}
       tone={agnes?.issue ? 'warn' : undefined}
     >
       <dl>
@@ -127,6 +131,7 @@ export function InspectorRouting({ sessionId, active }: SectionProps) {
         )}
         {context?.window && <Row label={tr('overview.ctxBackground')} value={contextNumber(context.window)} />}
       </dl>
+      <p className={NOTE}>{tr('overview.routingEvidence')}</p>
       {(context?.stale || context?.saved) && <p className={NOTE}>{tr('overview.contextStale')}</p>}
       {agnes?.issue && <p className={NOTE}>{agnesIssueText(agnes.issue)}</p>}
       <InspectorReroutes sessionId={sessionId} />
@@ -195,27 +200,22 @@ export function InspectorAgents({ sessionId, active }: SectionProps) {
   const live = agents.filter(agent => inspectorAgentState(agent.state) === 'running').length
   const waiting = agents.filter(agent => ['waiting', 'queued'].includes(inspectorAgentState(agent.state))).length
   const done = agents.filter(agent => inspectorAgentState(agent.state) === 'done').length
+  const main = state === 'running' ? tr('overview.stateRunning')
+    : state === 'waiting' ? tr('overview.stateWaiting') : state === 'idle' ? tr('overview.stateIdle') : unavailable()
   return (
     <Section
       id="agents"
       icon={Bot}
       title={tr('overview.inspectorAgents')}
-      summary={tr('overview.inspectorAgentsSummary', { live, waiting, done })}
+      summary={tr('overview.agentHeadline', { main, children: agents.length })}
     >
       <dl>
         <Row
           label={tr('overview.inspectorMainAgent')}
-          value={
-            state === 'running'
-              ? tr('overview.stateRunning')
-              : state === 'waiting'
-                ? tr('overview.stateWaiting')
-                : state === 'idle'
-                  ? tr('overview.stateIdle')
-                  : unavailable()
-          }
+          value={main}
         />
       </dl>
+      <p className={NOTE}>{agents.length ? tr('overview.inspectorAgentsSummary', { live, waiting, done }) : tr('overview.noObservedSubagents')}</p>
       {agents
         .slice(-20)
         .reverse()
@@ -408,33 +408,77 @@ export function InspectorProcesses({ sessionId, active }: SectionProps) {
 
 export function InspectorTimeline({ sessionId, active }: SectionProps) {
   useI18n()
-  const items = useObservedItems(
-    sessionId,
-    active,
-    item => ['user', 'notice', 'turn_stats', 'todo', 'file_change'].includes(item.kind),
-    8,
-  )
-  if (!items.length) return null
+  const items = useObservedItems(sessionId, active, isTimelineItem, 512)
+  const entries = useMemo(() => timelineEntries(items), [items])
+  const root = useChangeWorkspace({ sessionId })
+  if (!entries.length) return null
   return (
     <Section
       id="timeline"
       icon={History}
       title={tr('overview.inspectorTimeline')}
-      summary={tr('overview.inspectorRecentCount', { count: items.length })}
+      summary={tr('overview.inspectorRecentCount', { count: entries.length })}
     >
-      <ol className="space-y-1">
-        {items.map(item => (
-          <li key={item.id} className="min-w-0 border-l border-line pl-2">
-            <span className="text-label text-fg-muted">
-              {tr(('overview.inspectorEvent.' + item.kind) as TranslationKey)}
-            </span>
-            {(item.kind === 'user' || item.kind === 'notice') && (
-              <p className="line-clamp-2 break-words text-fg-secondary">{item.text}</p>
-            )}
-          </li>
-        ))}
+      <ol className="divide-y divide-line-subtle">
+        {entries.map(entry => <TimelineRow key={entry.item.id} entry={entry} sessionId={sessionId} root={root} />)}
       </ol>
     </Section>
+  )
+}
+
+function TimelineRow({ entry, sessionId, root }: { entry: TimelineEntry; sessionId: string; root: string }) {
+  const { item } = entry
+  const title = tr(`overview.inspectorEvent.${item.kind}`)
+  const status = item.kind === 'turn_stats' ? item.outcome : 'status' in item ? item.status : null
+  const result = status ? tr(`overview.timelineStatus.${status}`) : null
+  const failure = status === 'failed' || status === 'declined' || (item.kind === 'notice' && item.level === 'error')
+  const agent = 'subagent' in item ? item.subagent : null
+  const text =
+    item.kind === 'user' || item.kind === 'notice' ? item.text :
+    item.kind === 'command' ? item.command : item.kind === 'tool' ? [item.name, item.title].filter(Boolean).join(' · ') :
+    item.kind === 'todo' ? (item.steps.find(step => step.status === 'in_progress') ?? item.steps.find(step => step.status === 'pending'))?.text : null
+  const stats =
+    item.kind === 'turn_stats'
+      ? replyStatParts(item.usage).parts.filter(part => part.key === 'elapsed' || part.key === 'tokens').map(part => part.text).join(' · ') ||
+        (item.usage.durationMs > 0 ? formatDuration(item.usage.durationMs) : '')
+      : item.kind === 'command' && item.exitCode !== null ? tr('overview.timelineExit', { code: item.exitCode }) :
+        item.kind === 'todo' && item.steps.length ? tr('overview.timelineSteps', { done: item.steps.filter(step => step.status === 'completed').length, total: item.steps.length }) : ''
+  const timestamp = item.kind === 'user' && item.createdAt > 0 ? new Date(item.createdAt) : null
+  const select = (id: string) => navigateToItem(sessionId, id)
+  const files = 'files' in entry ? [...entry.files.values()] : []
+  const fileLabels = files.slice(0, 3).map(({ file }) => displayChangePath(root, file.path))
+  return (
+    <li className="min-w-0 py-1.5 first:pt-0">
+      <button type="button" title={tr('overview.timelineJump')} onClick={() => select(item.id)}
+        className="press flex min-w-0 w-full flex-wrap items-baseline gap-x-2 rounded px-1 py-0.5 text-left hover:bg-hover">
+        <span className="font-medium text-fg">{files.length ? tr('overview.timelineFiles', { count: files.length }) : title}</span>
+        <span className={failure ? 'text-warn-fg' : 'text-fg-muted'}>
+          {[result, agent, stats].filter(Boolean).join(' · ')}
+        </span>
+        {timestamp && <time className="ml-auto text-label text-fg-muted" dateTime={timestamp.toISOString()}>
+          {timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+        </time>}
+        {text && <span className="line-clamp-2 w-full break-words text-fg-secondary">{text}</span>}
+      </button>
+      {!!files.length && (
+        <details className="px-1">
+          <summary className="cursor-pointer truncate text-meta text-fg-secondary">
+            {fileLabels.join(tr('overview.fileListSeparator'))}{files.length > 3 ? ' …' : ''}
+          </summary>
+          <ul className="max-h-48 overflow-y-auto pl-3">
+            {files.map(({ file, itemId }) => (
+              <li key={file.path}>
+                <button type="button" title={displayChangePath(root, file.path)} onClick={() => select(itemId)}
+                  className="press grid w-full grid-cols-[minmax(0,1fr)_auto] gap-2 rounded px-1 py-0.5 text-left text-meta hover:bg-hover">
+                  <span className="truncate">{displayChangePath(root, file.path)}</span>
+                  {file.diff && <span className="tabular-nums"><span className="text-success">+{file.added}</span>{' '}<span className="text-danger">−{file.removed}</span></span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </li>
   )
 }
 

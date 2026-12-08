@@ -1,8 +1,8 @@
 // 概况 › 要处理：下面各分组里要你动手的汇总，每条一个圆形图标（红 = 坏了、橙 = 要你处理，坏了的在前）和一个操作；
 // 等审批在顶上的「正在」行（SessionHead），这里不列；没有就不显示（docs/ui/desktop-parity.md §3.1）
 import { useEffect, type ReactNode } from 'react'
-import { Activity, Gauge, GitPullRequest, ListChecks, Plug, TriangleAlert, type LucideIcon } from 'lucide-react'
-import type { ApprovalRequest } from '@pixelsky/protocol'
+import { Activity, Gauge, GitPullRequest, ListChecks, Plug, ShieldAlert, TriangleAlert, type LucideIcon } from 'lucide-react'
+import type { ApprovalRequest, Item } from '@pixelsky/protocol'
 import { cn, useToast } from '@/ui'
 import { useI18n } from '@/i18n/I18nProvider'
 import { tr, type TranslationKey } from '@/i18n/core'
@@ -22,10 +22,14 @@ import { attentionItems, resolvedPrKeys, type AttentionAction, type AttentionIte
 import { useOverviewPrefs } from './overviewPrefs'
 import type { SectionProps } from './OverviewPanel'
 import { Section, SectionAction } from './Section'
+import { useSupervisionProjection } from '@/features/session/aosk/Projection'
+import { navigateToItem } from '@/features/search/navigation'
+import { incidentsForTurn, incidentLevel } from '../../../../../shared/aosk/assessment/incidents'
 
 const RANK = { bad: 0, warn: 1 }
 
 const NO_PENDING: ApprovalRequest[] = []
+const NO_ITEMS: Item[] = []
 
 const ICON: Record<AttentionItem['kind'], LucideIcon> = {
   approval: TriangleAlert,
@@ -53,6 +57,8 @@ function AttentionBody({ sessionId, mcp }: { sessionId: string; mcp: OverviewMcp
   useI18n()
   const toast = useToast()
   const pending = useEngineState(s => s.snapshots[sessionId]?.pending) ?? NO_PENDING
+  const messages = useEngineState(s => s.snapshots[sessionId]?.items) ?? NO_ITEMS
+  const supervision = useSupervisionProjection(sessionId)
   const record = useSessionRecord(sessionId, true)
   const check = useSessionCheck(sessionId)
   const sessionPrs = useSessionStatus().prs[sessionId]
@@ -61,6 +67,13 @@ function AttentionBody({ sessionId, mcp }: { sessionId: string; mcp: OverviewMcp
   const now = useMinuteNow()
   const dismissed = useDismissed()
   const { hidden, collapsed } = useOverviewPrefs()
+  const user = messages.findLast(item => item.kind === 'user' && item.mode !== 'guidance' && item.reconnect === undefined)
+  const incidents = supervision ? incidentsForTurn(supervision, user?.id).filter(row => incidentLevel(row.entry) === 3) : []
+  const critical = messages.filter(item => item.kind === 'aosk' && item.level === 3 && item.userItemId === user?.id
+    && !incidents.some(row => row.state === 'resolved' && item.evidenceIds.some(id => row.refs.includes(id))))
+  const uncited = incidents.filter(row => row.state !== 'resolved'
+    && !critical.some(item => item.kind === 'aosk' && item.evidenceIds.some(id => row.refs.includes(id))))
+  const major = critical.length + uncited.length
   useEffect(() => {
     for (const key of resolvedPrKeys(sessionPrs ?? [])) setDismissed(key, false)
   }, [sessionPrs])
@@ -79,7 +92,8 @@ function AttentionBody({ sessionId, mcp }: { sessionId: string; mcp: OverviewMcp
   })
     .filter(item => item.kind !== 'approval')
     .sort((a, b) => RANK[a.tone] - RANK[b.tone])
-  if (!items.length) return null
+  const total = items.length + major
+  if (!total) return null
 
   const act = (item: AttentionItem, action: Exclude<AttentionAction, { kind: 'compact' }>): void => {
     switch (action.kind) {
@@ -106,9 +120,17 @@ function AttentionBody({ sessionId, mcp }: { sessionId: string; mcp: OverviewMcp
       icon={TriangleAlert}
       attention
       title={tr('overview.attention')}
-      count={items.length}
-      summary={tr('overview.attentionCount', { count: items.length })}
+      count={total}
+      summary={tr('overview.attentionCount', { count: total })}
     >
+      {major > 0 && <div data-overview-attention="aosk" className="flex min-h-8 items-center gap-2 py-0.5">
+        <ShieldAlert size={15} aria-hidden="true" className="shrink-0 text-warn-fg" />
+        <span className="min-w-0 flex-1 text-fg">{tr('overview.aosk.findings', { n: major })}</span>
+        <SectionAction onClick={() => {
+          const target = critical.at(-1)?.id ?? uncited.at(-1)?.refs.at(-1)
+          if (target) navigateToItem(sessionId, target)
+        }}>{tr('overview.attentionLocate')}</SectionAction>
+      </div>}
       {items.map(item => {
         const action = item.action
         if (action?.kind === 'compact') return <CompactRow key={item.key} item={item} sessionId={sessionId} />

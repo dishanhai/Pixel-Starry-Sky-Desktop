@@ -15,6 +15,7 @@ import { useProviders } from '@/features/account/providers'
 import { setSubagentButtonShown, useSubagentButtonShown } from '@/features/session/subagentButtonPrefs'
 import { CodexSubagentCard, sourcesHint } from './CodexSubagentCard'
 import { AgnesAdvisorCard } from './AgnesAdvisorCard'
+import { CodexNativePairing } from './CodexNativePairing'
 import { mergedModels } from './codexSources'
 
 type ChatEngine = 'claude' | 'codex'
@@ -134,8 +135,9 @@ export function ChatSubagents() {
       </div>
       {/* Agnes 只在 Codex 会话里起作用 */}
       {engine === 'codex' && (
-        <div className="mt-3">
+        <div className="mt-3 space-y-3">
           <AgnesAdvisorCard />
+          <CodexNativePairing />
         </div>
       )}
       <p className="mt-3 text-label text-fg-faint">{tr('subagentChat.set.applyHint')}</p>

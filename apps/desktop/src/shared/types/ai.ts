@@ -74,9 +74,11 @@ export interface AoskEvidence {
 }
 export interface AoskModelRequest extends AiChannelRequest {
   role: AoskRole
+  purpose?: 'change-review' | 'supervision-reply'
   goal: string
   language: 'zh' | 'en'
   evidence: AoskEvidence[]
+  effort?: 'low' | 'medium' | 'high'
 }
 export const AOSK_ENTRY_KINDS = [
   'goal',
@@ -91,6 +93,22 @@ export const AOSK_ENTRY_KINDS = [
   'pending',
 ] as const
 export interface AoskEntry {
+  /** Source receipt that anchors an observed supervision issue. */
+  observationId?: string
+  /** Execution evidence stays in the source timeline. It is not an assessment. */
+  receipt?: Exclude<AoskEvidence['kind'], 'public' | undefined>
+  assessment?: {
+    title: string
+    category: string
+    severity: 'info' | 'low' | 'medium' | 'high' | 'critical'
+    relevance: 'in_scope' | 'out_of_scope' | 'uncertain'
+    needsCorrection: boolean
+    needsUser: boolean
+    nextAction: string
+    status: 'observed' | 'pending_verification' | 'action_required'
+  }
+  /** Deterministic observation from the execution host. Model output cannot set it. */
+  write?: import('../aosk/assessment/write-observation').WriteObservation
   finding?: {
     category: string
     severity: 'low' | 'medium' | 'high' | 'critical'
@@ -104,12 +122,13 @@ export interface AoskEntry {
   confidence: number
   origin: 'model' | 'record'
 }
+export type AoskModelCheckpoint = 'building_context' | 'requesting' | 'receiving_response' | 'parsing' | 'parsed'
 export type AoskModelResult =
-  | ({ ok: true; version: 1; entries: AoskEntry[] } & Pick<
+  | ({ ok: true; version: 1; entries: AoskEntry[]; callId?: string; requestedModel?: string; reportedModel?: string | null; publicResponse?: string } & Pick<
       Extract<AiCommitResult, { ok: true }>,
       'model' | 'usage' | 'groupId' | 'chargeable'
     >)
-  | Extract<AiCommitResult, { ok: false }>
+  | (Extract<AiCommitResult, { ok: false }> & { stage?: 'response' | 'parse'; publicResponse?: string; submission?: 'not_submitted' })
 
 /**
  * 出错的原因（界面按它给说法和按钮）：

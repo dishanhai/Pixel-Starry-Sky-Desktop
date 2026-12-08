@@ -44,16 +44,24 @@ export function projectAoskInspector(value: unknown, sessionId: string): AoskIns
   const reports: unknown[] = record.reports
   const latest = (role: string) => reports
     .map(row).filter(r => r?.role === role && count(r?.at) !== null && typeof r?.model === 'string'
-      && Array.isArray(r?.entries))
+      && !['L0', 'AOSK', '模型未回报', 'Model unreported'].includes(r.model) && Array.isArray(r?.entries))
     .reduce<Record<string, unknown> | null>((recent, r) =>
       !recent || Number(r!.at) >= Number(recent.at) ? r : recent, null)
   const supervisor = latest('supervise')
   const findings = supervisor ? (supervisor.entries as unknown[]).map(e => row(row(e)?.finding)).filter(f => f !== null) : []
   const refine = latest('distill')
+  const identity = (report: Record<string, unknown>) => ({
+    model: str(report.reportedModel, 120) || null,
+    requestedModel: str(report.requestedModel, 120) || null,
+  })
+  const check = row(record.lastRuleCheck)
+  const lastRuleAt = count(check?.at), evidenceCount = count(check?.evidenceCount), findingCount = count(check?.findingCount)
   return {
     status: 'confirmed', revision, updatedAt, supervise: record.supervise, distill: record.distill, task: plan,
-    supervision: supervisor ? { model: str(supervisor.model, 120), at: Number(supervisor.at),
+    ...(lastRuleAt !== null && evidenceCount !== null && findingCount !== null
+      ? { rules: { at: lastRuleAt, evidenceCount, findingCount } } : {}),
+    supervision: supervisor ? { ...identity(supervisor), at: Number(supervisor.at),
       findings: findings.length, needsUser: findings.filter(f => f.needsUser === true).length } : null,
-    refinement: refine ? { model: str(refine.model, 120), at: Number(refine.at) } : null,
+    refinement: refine ? { ...identity(refine), at: Number(refine.at) } : null,
   }
 }

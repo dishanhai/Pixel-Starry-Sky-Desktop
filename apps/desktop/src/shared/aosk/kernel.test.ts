@@ -112,7 +112,7 @@ describe('AOSK task receipts', () => {
             exitCode: 0,
             output: 'pass',
           },
-        ].map(i => (i.kind === 'command' ? { ...i, command: 'test' } : i)) as SessionSnapshot['items'],
+        ].map(i => (i.kind === 'command' ? { ...i, command: 'test', cwd: '/repo' } : i)) as SessionSnapshot['items'],
       },
       4,
     )

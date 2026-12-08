@@ -2,15 +2,19 @@ import { homedir, hostname, platform, arch, userInfo } from 'node:os'
 import { basename, join, dirname } from 'node:path'
 import { mkdir, writeFile } from 'node:fs/promises'
 import {
+  CHAT_PROJECT_ID,
   REMOTE_PROTOCOL,
   codedError,
   viaGateway,
   type EngineInfo,
   type HostEvent,
   type IPC_CONTRACT,
+  type Item,
   type SessionRecord,
 } from '@pixelsky/protocol'
-import { EngineHost, type EngineHostOptions } from '@pixelsky/engine'
+import { EngineHost, logger, type EngineHostOptions } from '@pixelsky/engine'
+import { nativePathAlerts } from '../core/aosk/native-path'
+import { WorkspaceScopeResolver } from '../core/aosk/path-scope'
 import { WorkspaceFiles } from '../core/workspace-files'
 import { resolveLocalWorkspace } from '../core/workspace/resolve'
 import { FILE_OPS } from '../core/workspace/ops'
@@ -73,8 +77,10 @@ export async function createRemoteRuntime(
   peer: TunnelPeer,
   dataDir = join(homedir(), '.local', 'share', 'pixelsky', 'remote', 'data'),
   extra: Partial<EngineHostOptions> = {},
+  nativePath?: { language: 'zh' | 'en' },
 ) {
   const tunnel = new TunnelEnd(peer, 'remote')
+  const pendingAlerts = new Set<Promise<void>>()
   const environments = new Map<string, NodeJS.ProcessEnv>()
   // 没装上像素星空命令行时，引擎列表里 pixel 写清楚原因（不然只有一句「找不到 pixelsky」）
   const pixelReason = extra.pixelCli ? null : remotePixelReason(process.versions.node, arch())
@@ -103,15 +109,37 @@ export async function createRemoteRuntime(
       await moveToTrash(join(dataDir, 'trash'), [{ absolute: path, relative: basename(path) }])
     },
     checkpoints: true,
-    emit: (event: HostEvent) =>
+    emit: (event: HostEvent) => {
       peer.event(
         'engine:event',
         event.kind === 'engines' ? { ...event, engines: withRemotePixelReason(event.engines, pixelReason) } : event,
-      ),
+      )
+      if (
+        nativePath &&
+        event.kind === 'session' &&
+        event.event.type === 'item_completed' &&
+        event.event.item.kind === 'file_change' &&
+        event.event.item.status === 'completed'
+      ) {
+        const job = reportWrite(event.sessionId, event.event.item, nativePath.language)
+          .catch(error => logger('remote.aosk').warn('路径监理未完成', { error: String(error) }))
+          .finally(() => pendingAlerts.delete(job))
+        pendingAlerts.add(job)
+      }
+    },
     sessionEnv: record => environments.get(record.id) ?? {},
     validateInput: prepare,
     platformCharges: (settlement, _signal) => peer.call('platform:charges', [settlement]),
   })
+  async function reportWrite(id: string, item: Extract<Item, { kind: 'file_change' }>, language: 'zh' | 'en') {
+    const record = host.executionRecord(id)
+    if (!record) return
+    const user = host.openSession(id).snapshot.items.findLast(row => row.kind === 'user' && row.mode !== 'guidance')
+    const chatRoot = host.projects().find(project => project.id === CHAT_PROJECT_ID)?.path
+    const scope = new WorkspaceScopeResolver(record, chatRoot)
+    for (const alert of nativePathAlerts(item, scope, { userItemId: user?.id, language }))
+      await host.publishSupervision(id, alert)
+  }
   // 旧版截短的会话标题在后台补一次（docs/ui/session-title.md §2）；补不了不影响连接
   setTimeout(() => void host.fixTitles().catch(() => {}), 5_000).unref()
   const resolve = (ref: WorkspaceRef) => resolveLocalWorkspace(host, ref)
@@ -231,6 +259,7 @@ export async function createRemoteRuntime(
     },
     async close() {
       tunnel.close()
+      await Promise.all(pendingAlerts)
       await Promise.allSettled([projectTools.shutdown(), host.shutdown()])
     },
   }

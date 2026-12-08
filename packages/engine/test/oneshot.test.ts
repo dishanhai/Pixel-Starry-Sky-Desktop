@@ -76,6 +76,7 @@ describe('Claude 单独问一次', () => {
       usage: { input: 5, output: 2, cacheRead: 7, cacheWrite: 1 },
     })
     expect(parseOneShot(JSON.stringify({ result: 'x' }))).toEqual({ text: 'x', model: null, usage: null })
+    expect(parseOneShot(JSON.stringify({ result: 'x', modelUsage: { first: {}, second: {} } })).model).toBeNull()
     try {
       parseOneShot(JSON.stringify({ is_error: true, result: 'Not logged in · Please run /login' }))
       expect.unreachable()

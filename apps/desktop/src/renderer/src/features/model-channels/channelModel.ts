@@ -14,7 +14,17 @@ import {
 
 /** ① 像素星空账号、② Claude、③ ChatGPT、④ Dot（共用 Codex 登录）、⑤ Antigravity、⑥ 自定义接口 */
 export type ChannelId = 'platform' | 'claude' | 'chatgpt' | 'google' | 'custom' | 'dot' | 'opencode'
-export const CHANNELS: readonly ChannelId[] = ['platform', 'claude', 'chatgpt', 'dot', 'google', 'opencode', 'custom']
+export const CHANNELS: readonly ChannelId[] = ['platform', 'claude', 'chatgpt', 'dot', 'google', 'custom', 'opencode']
+
+/** The CLI lists IDs, not prices. Only mark IDs the native OpenCode catalog explicitly names free. */
+export const isOpenCodeFreeModel = (id: string | null): boolean =>
+  !!id && /^opencode(?:-go)?\/.+-free$/i.test(id)
+
+export function openCodeModelOptions(models: Array<{ id: string }> | undefined): Array<{ value: string }> | undefined {
+  return models?.map(model => ({ value: model.id })).sort(
+    (a, b) => Number(isOpenCodeFreeModel(b.value)) - Number(isOpenCodeFreeModel(a.value)),
+  )
+}
 
 /** 授权通道只能交给官方工具（订阅 / 账号只给它们用） */
 export const AUTH_ENGINE = { claude: 'claude', chatgpt: 'codex', google: 'antigravity' } as const satisfies Record<
@@ -191,6 +201,7 @@ export type ChannelState =
   | { kind: 'error'; message: string | null }
   /** ④ 还没加接口 */
   | { kind: 'empty' }
+  | { kind: 'no-models' }
 
 export function channelState(
   channel: ChannelId,
@@ -280,7 +291,7 @@ export interface MenuInput {
   platform: { email: string | null; loaded: boolean; loading: boolean; groups: PlatformGroup[]; hiddenModels: string[] }
   /** 授权通道列的模型（引擎的别名表 / 目录） */
   selfModels: Record<AuthChannel, Array<{ value: string | null }>>
-  opencodeModels?: Array<{ value: string | null }>
+  opencodeModels?: Array<{ value: string }>
   providers: Array<Pick<ProviderView, 'id' | 'protocol' | 'models'>>
   engines: Array<Pick<EngineInfo, 'id' | 'status' | 'message' | 'account'>>
   remembered: Record<string, EngineId>
@@ -321,6 +332,8 @@ export function buildChannelMenu(input: MenuInput): ChannelGroupView[] {
         providers: input.providers,
       })
       if (state.kind !== 'ready') return { channel, state, rows: [] }
+      if (channel === 'opencode' && !input.opencodeModels?.length)
+        return { channel, state: { kind: input.opencodeModels ? 'no-models' : 'loading' }, rows: [] }
       let rows: ChannelRow[]
       if (channel === 'platform') {
         const all = platformModels(input.platform.groups)
@@ -331,8 +344,8 @@ export function buildChannelMenu(input: MenuInput): ChannelGroupView[] {
       } else if (channel === 'dot') {
         rows = [row({ channel, model: null, providerId: null }, 'dot')]
       } else if (channel === 'opencode') {
-        rows = (input.opencodeModels ?? [{ value: null }]).map(m =>
-          row({ channel, model: m.value, providerId: null }, `opencode:${m.value ?? ''}`),
+        rows = (input.opencodeModels ?? []).map(m =>
+          row({ channel, model: m.value, providerId: null }, `opencode:${m.value}`),
         )
       } else if (channel === 'custom') {
         rows = input.providers.map(p => {

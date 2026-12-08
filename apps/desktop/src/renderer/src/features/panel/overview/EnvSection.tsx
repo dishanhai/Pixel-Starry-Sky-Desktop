@@ -7,7 +7,8 @@ import { cn, CopyButton, IconButton, useToast } from '@/ui'
 import { isDemo } from '@/data'
 import { demo } from '@/data/demo'
 import { useI18n } from '@/i18n/I18nProvider'
-import { tr } from '@/i18n/core'
+import { getLocale, tr } from '@/i18n/core'
+import type { AppNetworkCheck } from '../../../../../shared/types/app-info'
 import { PERMISSION_INFO } from '@/features/engine'
 import { effortLabel, selfModelLabel } from '@/features/engine/labels'
 import { revealPath } from '@/features/files/reveal'
@@ -189,12 +190,56 @@ function EnvBody({
               <CopyButton text={sessionId} label={tr('coding.right.chat.copyId')} iconOnly />
             </Ops>
           </div>
+          <NetworkDetails local={local} />
           <div className="pt-1">
             <Pill onClick={() => openRightTab('sandbox')}>{tr('overview.envCheck')}</Pill>
           </div>
         </div>
       )}
     </>
+  )
+}
+
+function NetworkDetails({ local }: { local: boolean }) {
+  const [result, setResult] = useState<AppNetworkCheck | null>(null)
+  const [pending, setPending] = useState(false)
+  const check = async () => {
+    setPending(true)
+    setResult(null)
+    try {
+      setResult(await window.pixelsky!.app.checkNetwork())
+    } catch {
+      setResult({ localIps: [], publicIp: null, regionCode: null })
+    } finally {
+      setPending(false)
+    }
+  }
+  if (!local) return <p className="py-1 text-meta text-fg-muted">{tr('overview.networkRemote')}</p>
+  if (isDemo || !window.pixelsky) return null
+  const region = result?.regionCode
+  const unknown = tr('overview.networkUnavailable')
+  return (
+    <div className="my-1 border-t border-line-subtle pt-1">
+      <Pill disabled={pending} onClick={() => void check()}>
+        {tr(pending ? 'overview.networkChecking' : 'overview.networkCheck')}
+      </Pill>
+      <p className="pt-1 text-label text-fg-muted">{tr('overview.networkHint')}</p>
+      <div aria-live="polite">
+        {result && (
+          <div className="grid grid-cols-[max-content_minmax(0,1fr)_auto] items-center gap-x-2.5">
+            <Key>{tr('overview.networkLocalIp')}</Key>
+            <Value mono>{result.localIps.length ? result.localIps.map(ip => <span key={ip} className="block">{ip}</span>) : unknown}</Value>
+            <span />
+            <Key>{tr('overview.networkPublicIp')}</Key>
+            <Value mono>{result.publicIp ?? unknown}</Value>
+            <Ops>{result.publicIp && <CopyButton text={result.publicIp} label={tr('overview.networkPublicIp')} iconOnly />}</Ops>
+            <Key>{tr('overview.networkRegion')}</Key>
+            <Value>{region ? (new Intl.DisplayNames([getLocale()], { type: 'region' }).of(region) ?? region) + ' (' + region + ')' : unknown}</Value>
+            <span />
+          </div>
+        )}
+      </div>
+    </div>
   )
 }
 

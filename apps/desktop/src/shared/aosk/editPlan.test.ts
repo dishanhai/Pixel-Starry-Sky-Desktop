@@ -23,11 +23,11 @@ it('requires an independent review receipt bound to the stage evidence when requ
   expect(
     transition(
       t,
-      { type: 'reviewReceipt', stageId, model: 'reviewer', reportId: 'report', evidence: ['elsewhere'] },
+      { type: 'reviewReceipt', stageId, model: 'reviewer', callId: 'call', reportId: 'report', evidence: ['elsewhere'] },
       4,
     ),
   ).toBe(t)
-  t = transition(t, { type: 'reviewReceipt', stageId, model: 'reviewer', reportId: 'report', evidence: ['check'] }, 4)
+  t = transition(t, { type: 'reviewReceipt', stageId, model: 'reviewer', callId: 'call', reportId: 'report', evidence: ['check'] }, 4)
   expect(transition(t, { ...verify, evidence: ['check'] }, 5).state).toBe('completed')
 })
 it('splits pending work, preserves downstream references, and merges it back', () => {

@@ -193,6 +193,7 @@ const engine: EngineBridge = {
   nativeSessionAction: (id, kind) => call('engine:nativeSessionAction', id, kind),
   sideQuestion: (id, question, history) => call('engine:sideQuestion', id, question, history),
   cancelSideQuestion: id => call('engine:cancelSideQuestion', id),
+  codexNativeRemote: action => call('engine:codexNativeRemote', action),
   handoffCodexToMobile: sessionId => call('engine:handoffCodexToMobile', sessionId),
   tuiCheck: (sessionId, takeRestore) => call('engine:tuiCheck', sessionId, takeRestore),
   tuiOpen: sessionId => call('engine:tuiOpen', sessionId),
@@ -244,6 +245,7 @@ const appInfo: AppInfoBridge = {
     }
   },
   getInfo: () => call('app:info'),
+  checkNetwork: () => call('app:networkCheck'),
   open: link => call('app:open', link),
   whatsNew: () => call('app:whatsNew'),
   setWhatsNew: patch => call('app:whatsNewSet', patch),
@@ -873,7 +875,19 @@ contextBridge.exposeInMainWorld('pixelsky', {
     },
   } satisfies import('../shared/types/quota').QuotaBridge,
   aosk: {
-    archive: id => call('aosk:archive', id),
+    assess: (id, request) => call('aosk:assess', id, request),
+    cancelAssessment: (id, requestId) => call('aosk:cancelAssessment', id, requestId),
+    policy: id => call('aosk:policy', id),
+    setPolicy: (id, policy) => call('aosk:setPolicy', id, policy),
+    reply: (id, message, text) => call('aosk:reply', id, message, text),
+    calls: (id, includeResponses) => call('aosk:calls', id, includeResponses),
+    corrections: id => call('aosk:corrections', id),
+    correct: (id, message) => call('aosk:correct', id, message),
+    recheck: (id, incident, falsePositive) => call('aosk:recheck', id, incident, falsePositive),
+    workspace: id => call('aosk:workspace', id),
+    bindWorkspace: (id, kind) => call('aosk:bindWorkspace', id, kind),
+    inspectWrites: (id, itemIds) => call('aosk:inspectWrites', id, itemIds),
+    export: id => call('aosk:export', id),
     memories: id => call('aosk:memories', id),
     watch: (id, mounted) => call('aosk:watch', id, mounted),
     clear: (id, revision) => call('aosk:clear', id, revision),
@@ -881,8 +895,15 @@ contextBridge.exposeInMainWorld('pixelsky', {
     retention: (id, days, revision) => call('aosk:retention', id, days, revision),
     dispatch: (id, input, revision) => call('aosk:dispatch', id, input, revision),
     load: id => call('aosk:load', id),
+    onChanged: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, id: string, revision: number) => callback(id, revision)
+      on('aosk:changed', listener)
+      return () => ipcRenderer.removeListener('aosk:changed', listener)
+    },
     save: (id, data, revision) => call('aosk:save', id, data, revision),
     trace: id => call('aosk:trace', id),
+    acknowledgements: id => call('aosk:acknowledgements', id),
+    acknowledge: (id, key) => call('aosk:acknowledge', id, key),
   } satisfies import('../shared/types/aosk-storage').AoskStorageBridge,
   ai: {
     commitMessage: request => call('ai:commitMessage', request),

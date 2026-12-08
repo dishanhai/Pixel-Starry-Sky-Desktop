@@ -64,6 +64,24 @@ describe('Dot native conversation', () => {
     expect(rows).toHaveLength(4)
     expect(rows.filter(r => r.role !== 'notice').map(r => r.text)).toEqual(['Earlier', 'Hello', 'World'])
   })
+  it('shows a confirmation without text, then merges the live and reopened card', () => {
+    const signal = { kind: 'notice', id: 'dot-approval-ask', text: 'Dot needs your input in ChatGPT', level: 'info' } as const
+    const slot = { kind: 'notice', id: 'dot-attachment-ask', text: 'View the Dot attachment in ChatGPT', level: 'info' } as const
+    const body = { kind: 'assistant', id: 'dot-ask', text: 'May I open the application?', status: 'completed' } as const
+    expect(dotEventHasNewMessage({ type: 'item_completed', item: signal })).toBe(true)
+    expect(dotTranscript([], [signal])).toMatchObject([{ id: 'dot-ask', requiresConfirmation: true }])
+    expect(dotTranscript([], [body, slot, signal])).toMatchObject([
+      { id: 'dot-ask', requiresConfirmation: true, text: body.text },
+    ])
+    const history = [
+      { id: 'ask', role: 'assistant' as const, text: body.text, attachments: [], createdAt: 42, requiresConfirmation: true as const },
+    ]
+    expect(dotTranscript(history, [body, slot, signal])).toMatchObject([
+      { id: 'dot-ask', requiresConfirmation: true, native: true, createdAt: 42 },
+    ])
+    expect(dotTranscript([], [{ ...slot, id: 'dot-attachment-nonapproval' }])).toHaveLength(1)
+  })
+
   it('merges older pages and message edits without losing already loaded items', () => {
     const item = { id: 'one', role: 'assistant' as const, text: 'Original', createdAt: 2, attachments: [] }
     expect(

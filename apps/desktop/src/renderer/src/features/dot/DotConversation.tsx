@@ -53,6 +53,7 @@ import { VoiceButton, useVoiceInput } from '@/features/voice/useVoiceInput'
 import { DotFile, isDotImage } from './DotFile'
 import { DotDraftAttachment } from './DotDraftAttachment'
 import { DotComputer } from './DotComputer'
+import { DotConfirmation } from './DotConfirmation'
 import { DotDeliveryNotice } from './DotDeliveryNotice'
 import { DotAddMenu, chatGptReference } from './DotAddMenu'
 import { DotQuickSettings, useDotQuickSettings } from './DotQuickSettings'
@@ -815,6 +816,7 @@ export function DotConversation({
                       }
                     >
                       {row.text && (row.role === 'user' ? row.text : <Markdown text={row.text} />)}
+                      {row.requiresConfirmation && <DotConfirmation dotId={entry?.id} rowId={row.id} />}
                       {!!attachments.length && (
                         <div className="dot-attachments">
                           {/* 图片排前面，文件卡片另起一行 */}

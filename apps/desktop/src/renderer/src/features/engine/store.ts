@@ -7,6 +7,7 @@ import {
   isChatProject,
   reduce,
   type EngineConfig,
+  type EngineEvent,
   type EngineDefaults,
   type EngineId,
   type EngineInfo,
@@ -32,6 +33,8 @@ import { demo } from '@/data/demo'
 import { SESSION_REMOVED_EVENT } from './sessionLifecycle'
 import { RETAIN_RELEASED, evictions } from './retention'
 import { getMachines, machineOf } from '@/features/machines/store'
+import { inheritDeltaIndex } from '@/features/session/live/transcriptIndex'
+import { observedSessionEvent } from '@/features/session/mods/requestEvents'
 
 export interface EngineState {
   /** 已经从主进程拿到初始数据 */
@@ -163,6 +166,12 @@ function pickProject(projects: ProjectRecord[], sessions: SessionSummary[], curr
   return recent?.record.projectId ?? projects[0]?.id ?? null
 }
 
+function reduceSession(snap: SessionSnapshot, event: EngineEvent): SessionSnapshot {
+  const next = reduce(snap, event)
+  if (event.type === 'item_delta') inheritDeltaIndex(snap.items, next.items)
+  return next
+}
+
 function applySessionEvent(e: HostEvent & { kind: 'session' }): void {
   const id = e.sessionId
   if (opening[id]) {
@@ -178,7 +187,8 @@ function applySessionEvent(e: HostEvent & { kind: 'session' }): void {
   }
   if (e.seq <= (seqs[id] ?? 0)) return
   seqs[id] = e.seq
-  const next = reduce(snap, e.event)
+  observedSessionEvent(id, snap.turnId, e.event)
+  const next = reduceSession(snap, e.event)
   const unread =
     e.event.type === 'turn_completed' && !viewing.has(id) ? { ...state.unread, [id]: true as const } : state.unread
   // 流式增量合并通知，其余事件（开始 / 完成 / 状态 / 审批…）照旧立刻通知
@@ -192,17 +202,14 @@ function onHostEvent(e: HostEvent): void {
       return
     case 'sessions': {
       listPushes++
-      const ids = new Set(e.sessions.map(s => s.record.id)),
-        archived = new Set(
-          e.sessions
-            .filter(
-              s => s.record.archivedAt && !state.sessions.find(old => old.record.id === s.record.id)?.record.archivedAt,
-            )
-            .map(s => s.record.id),
-        )
-      const removed = state.sessions.filter(s => !ids.has(s.record.id)).map(s => s.record.id),
-        snapshots = { ...state.snapshots },
-        unread = { ...state.unread }
+      const previouslyArchived = new Set(state.sessions.filter(s => s.record.archivedAt).map(s => s.record.id))
+      const ids = new Set<string>(), archived = new Set<string>()
+      for (const { record } of e.sessions) {
+        ids.add(record.id)
+        if (record.archivedAt && !previouslyArchived.has(record.id)) archived.add(record.id)
+      }
+      const removed = new Set(state.sessions.filter(s => !ids.has(s.record.id)).map(s => s.record.id))
+      const snapshots = { ...state.snapshots }, unread = { ...state.unread }
       for (const id of removed) {
         delete snapshots[id]
         delete unread[id]
@@ -210,7 +217,7 @@ function onHostEvent(e: HostEvent): void {
         // refs 不动：它数的是还挂着的组件，由 releaseSession 归零时清；这里删了，组件卸载时会算出 -1
         everOpened.delete(id)
       }
-      if (removed.length) released = released.filter(id => !removed.includes(id))
+      if (removed.size) released = released.filter(id => !removed.has(id))
       for (const id of archived) delete unread[id]
       set({
         sessions: e.sessions,
@@ -221,7 +228,7 @@ function onHostEvent(e: HostEvent): void {
       // 归档且没人用的直接释放，不进最近释放队列；其余的等延后的清理
       if (archived.size) drop(evictions({ ...sweepInput(), keep: Infinity }).filter(id => archived.has(id)))
       scheduleSweep()
-      if (removed.length || archived.size)
+      if (removed.size || archived.size)
         window.dispatchEvent(new CustomEvent(SESSION_REMOVED_EVENT, { detail: { ids: [...removed, ...archived] } }))
       return
     }
@@ -278,7 +285,8 @@ export async function openSession(id: string): Promise<void> {
     let last = seq
     for (const b of opening[id]) {
       if (b.seq > last) {
-        snap = reduce(snap, b.event.event)
+        observedSessionEvent(id, snap.turnId, b.event.event)
+        snap = reduceSession(snap, b.event.event)
         last = b.seq
       }
     }

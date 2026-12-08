@@ -9,6 +9,7 @@ const evidence = {
   id: 'command-1',
   kind: 'command',
   command: 'pnpm test',
+  cwd: '/repo',
   exitCode: 0,
   status: 'completed',
   output: 'Test passed',
@@ -27,7 +28,8 @@ const req = {
   language: 'en' as const,
   evidence: [{ id: 'command-1', text: 'pnpm test: 0' }],
 }
-async function review(mode: Mode, items: Item[], entries = [approve], goal = req.goal) {
+async function review(mode: Mode, items: Item[], entries = [approve], goal = req.goal,
+  receipt: { callId?: string; reportedModel: string | null } = { callId: 'independent-call', reportedModel: 'reviewer' }) {
   let task = createTask({ id: 'task', sessionId: 's', goal, now: 1, mode })
   const stageId = task.stages[0].id
   task = transition(task, { type: 'dispatch', stageId, turnId: 'turn' }, 2)
@@ -43,6 +45,8 @@ async function review(mode: Mode, items: Item[], entries = [approve], goal = req
       version: 1,
       entries,
       model: 'reviewer',
+      requestedModel: 'reviewer',
+      ...receipt,
       usage: null,
       chargeable: false,
       groupId: null,
@@ -51,7 +55,7 @@ async function review(mode: Mode, items: Item[], entries = [approve], goal = req
   await supervisedAssessment({
     input: { ...req, goal },
     scope: 'task',
-    items,
+    items: [{ kind: 'user', id: 'user', text: goal, turnId: 'turn', createdAt: 1 }, ...items],
     signal: new AbortController().signal,
     call,
     current: () => state,
@@ -82,4 +86,14 @@ it('leaves uncertain, subjective, partial, or human-controlled acceptance pendin
     ),
   ]))
     expect(result.state).toBe('awaiting_verification')
+})
+
+it('separates a completed, linked independent call from proof about the model that ran it', async () => {
+  const receipt = { callId: 'independent-call', reportedModel: null }
+  const ordinary = await review('automatic', [evidence], [approve], req.goal, receipt)
+  expect(ordinary.state).toBe('completed')
+  expect(ordinary.stages[0].review).toMatchObject({ model: null, callId: 'independent-call', evidence: ['command-1'] })
+  expect((await review('automatic', [evidence], [approve], req.goal, { reportedModel: 'alias' })).state).toBe('awaiting_verification')
+  expect((await review('automatic', [evidence], [approve],
+    'Must verify that a different model did the review.\n' + req.goal, receipt)).state).toBe('awaiting_verification')
 })

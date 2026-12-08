@@ -37,6 +37,25 @@ export function relativePath(root: string, path: string, caseInsensitive: boolea
   return p.replace(/^\.\//, '')
 }
 
+/** Display only: retain the original path for opening, reviewing and undoing changes. */
+export function displayChangePath(root: string, rawPath: string): string {
+  const path = slashes(rawPath)
+  const rootPath = slashes(root)
+  const volume = (value: string) => value.match(/^(?:\/\/[^/]+\/[^/]+|[a-z]:|\/)/i)?.[0]
+  const drive = volume(path)
+  if (!drive) return path.replace(/^\.\//, '').replace(/^(?:\.\.\/)+/, '…/')
+  const base = volume(rootPath)
+  const foldCase = drive !== '/'
+  const normalize = (value: string) => foldCase ? value.toLowerCase() : value
+  const parts = path.slice(drive.length).split('/').filter(Boolean)
+  if (!base || normalize(base) !== normalize(drive)) return parts.at(-1) ?? ''
+  const dirs = rootPath.slice(base.length).split('/').filter(Boolean)
+  let common = 0
+  while (common < dirs.length && common < parts.length && normalize(dirs[common]!) === normalize(parts[common]!))
+    common++
+  return common === dirs.length && parts.length > common ? parts.slice(common).join('/') : (parts.at(-1) ?? '')
+}
+
 export const isTurnUser = (item: Item): boolean =>
   item.kind === 'user' && item.mode !== 'guidance' && item.reconnect === undefined
 const completedChange = (item: Item): item is FileChangeItem =>

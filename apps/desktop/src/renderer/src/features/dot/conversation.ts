@@ -4,12 +4,16 @@ import type { DotDroppedFile } from '../../../../shared/types/dot-chat'
 
 import type { DotLocalSend } from './localImagePreviews'
 
+const APPROVAL_PREFIX = 'dot-approval-'
+const ATTACHMENT_PREFIX = 'dot-attachment-'
+
 /** These events signal a remote message, not a reason to reload profile data. */
 export function dotEventHasNewMessage(event: EngineEvent): boolean {
   return (
     event.type === 'item_completed' &&
     ((event.item.kind === 'assistant' && event.item.id.startsWith('dot-')) ||
-      (event.item.kind === 'notice' && event.item.id.startsWith('dot-attachment-')))
+      (event.item.kind === 'notice' &&
+        (event.item.id.startsWith(ATTACHMENT_PREFIX) || event.item.id.startsWith(APPROVAL_PREFIX))))
   )
 }
 
@@ -20,6 +24,7 @@ export interface DotTranscriptRow {
   createdAt: number
   attachments: DotAttachment[]
   native?: true
+  requiresConfirmation?: true
   undelivered?: true
   level?: 'info' | 'warn' | 'error'
 }
@@ -31,8 +36,16 @@ export function dotTranscript(
   pending: readonly DotLocalSend[] = [],
 ): DotTranscriptRow[] {
   const rows = new Map<string, DotTranscriptRow>()
+  const confirmations = new Set(
+    local.flatMap(item =>
+      item.kind === 'notice' && item.id.startsWith(APPROVAL_PREFIX)
+        ? [`dot-${item.id.slice(APPROVAL_PREFIX.length)}`]
+        : [],
+    ),
+  )
   for (const message of history) {
     const id = message.role === 'user' && message.requestId ? message.requestId : `dot-${message.id}`
+    if (message.requiresConfirmation) confirmations.add(id)
     rows.set(id, { ...message, id, native: true })
   }
   let at = 0
@@ -41,6 +54,9 @@ export function dotTranscript(
     if (item.kind === 'user') at = echoed?.createdAt ?? item.createdAt
     else if (echoed) at = Math.max(at, echoed.createdAt)
     else at++
+    if (item.kind === 'notice' && item.id.startsWith(APPROVAL_PREFIX)) continue
+    if (item.kind === 'notice' && item.id.startsWith(ATTACHMENT_PREFIX) &&
+        confirmations.has(`dot-${item.id.slice(ATTACHMENT_PREFIX.length)}`)) continue
     if (echoed) continue
     if (item.kind === 'user' || item.kind === 'assistant' || item.kind === 'notice')
       rows.set(item.id, {
@@ -52,6 +68,12 @@ export function dotTranscript(
         ...(item.kind === 'notice' ? { level: item.level } : {}),
         ...(item.kind === 'user' && item.dismissed ? { undelivered: true } : {}),
       })
+  }
+  for (const id of confirmations) {
+    const row = rows.get(id)
+    rows.set(id, row
+      ? { ...row, requiresConfirmation: true }
+      : { id, role: 'assistant', text: '', createdAt: at, attachments: [], requiresConfirmation: true })
   }
   for (const draft of pending) {
     if (draft.optimistic && !rows.has(draft.id))
@@ -131,6 +153,12 @@ export function markDotRows(rows: readonly DotTranscriptRow[]): Map<string, DotR
     previous = { role: row.role, time }
   }
   return marks
+}
+
+export function dotConfirmationUrl(dotId: string | undefined, rowId: string): string {
+  if (!dotId) return 'https://chatgpt.com/dots'
+  const query = new URLSearchParams({ id: dotId, message_id: rowId.slice('dot-'.length) })
+  return `https://chatgpt.com/dots?${query}`
 }
 
 const WEB_SUFFIX = /:\s*https:\/\/chatgpt\.com\/dots\/\S+$/

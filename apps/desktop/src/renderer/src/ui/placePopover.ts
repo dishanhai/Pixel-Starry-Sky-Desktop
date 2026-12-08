@@ -15,6 +15,7 @@ export interface PlaceOptions {
   offset?: number
   /** 离视口边缘至少留多少（px），默认 8 */
   margin?: number
+  topInset?: number
   /** 上下弹出时横向尽量留在这个范围里（例如锚点所在的窗格）；放不下时只夹在视口内 */
   within?: { left: number; right: number }
   /** 上下弹出时纵向尽量留在这个范围里（例如锚点所在的模态框）；哪边都放不下整个弹层时退回整个视口 */
@@ -41,14 +42,14 @@ export function placePopover(
   viewport: { width: number; height: number },
   opts: PlaceOptions = {},
 ): Placement {
-  const { side = 'bottom', align = 'start', offset = 4, margin = 8, within, bounds } = opts
+  const { side = 'bottom', align = 'start', offset = 4, margin = 8, topInset = 0, within, bounds } = opts
   const vertical = side === 'bottom' || side === 'top'
   const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(v, Math.max(min, max)))
   let used: PopoverSide = side
   if (vertical) {
     const roomIn = (top: number, bottom: number) => ({
       bottom: bottom - anchor.bottom - offset - margin,
-      top: anchor.top - offset - top - margin,
+      top: anchor.top - offset - Math.max(top, topInset) - margin,
     })
     let room = roomIn(0, viewport.height)
     if (bounds) {
@@ -59,7 +60,7 @@ export function placePopover(
     if (size.height > room[side] && room[opposite] > room[side]) used = opposite
     const maxHeight = Math.max(0, room[used as 'top' | 'bottom'])
     const height = Math.min(size.height, maxHeight)
-    const top = used === 'bottom' ? anchor.bottom + offset : anchor.top - offset - height
+    const top = used === 'bottom' ? Math.max(topInset + margin, anchor.bottom + offset) : anchor.top - offset - height
     const rawLeft = align === 'end' ? anchor.right - size.width : anchor.left
     let lo = margin,
       hi = viewport.width - size.width - margin
@@ -77,8 +78,8 @@ export function placePopover(
   const opposite = side === 'right' ? 'left' : 'right'
   if (size.width > room[side] && room[opposite] > room[side]) used = opposite
   const left = used === 'right' ? anchor.right + offset : anchor.left - offset - size.width
-  const maxHeight = Math.max(0, viewport.height - margin * 2)
+  const maxHeight = Math.max(0, viewport.height - topInset - margin * 2)
   const height = Math.min(size.height, maxHeight)
   const rawTop = align === 'end' ? anchor.bottom - height : anchor.top
-  return { top: clamp(rawTop, margin, viewport.height - height - margin), left, maxHeight, side: used }
+  return { top: clamp(rawTop, topInset + margin, viewport.height - height - margin), left, maxHeight, side: used }
 }

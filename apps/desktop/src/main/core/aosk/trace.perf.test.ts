@@ -1,5 +1,5 @@
 import { it, expect } from 'vitest'
-import { mkdtemp, mkdir, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { AoskStore, TRACE_LIMIT } from './store'
@@ -13,6 +13,7 @@ it.runIf(process.env.PIXELSKY_AOSK_BENCH === '1')(
       const id = 'session'
       await mkdir(join(dir, id))
       const store = new AoskStore(dir)
+      await store.save(id, { task: null }, 0)
       const bytesBefore = process.memoryUsage().heapUsed
       const started = performance.now()
       const timings: number[] = []
@@ -31,8 +32,11 @@ it.runIf(process.env.PIXELSKY_AOSK_BENCH === '1')(
       const ms = performance.now() - started
       const bytesAfter = process.memoryUsage().heapUsed
       const reopened = new AoskStore(dir)
-      const rows = await reopened.trace(id)
-      const shards = (await reopened.archive(id)) as { data: { ref: string }[] }[]
+      const target = join(dir, 'export.json')
+      await reopened.export(id, target)
+      const { trace: rows, archive: shards } = JSON.parse(await readFile(target, 'utf8')) as {
+        trace: { ref: string }[]; archive: { data: { ref: string }[] }[]
+      }
       const ids = new Set([...rows, ...shards.flatMap(s => s.data)].map(e => e.ref))
       expect(rows.length).toBe(TRACE_LIMIT)
       expect(ids.size).toBe(total)

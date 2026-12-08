@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '@/i18n/I18nProvider'
 import { tr } from '@/i18n/core'
-import { useEngineState } from '@/features/engine/store'
+import { getEngineState, useEngineState } from '@/features/engine/store'
 import type { ComposerController } from '@/features/engine'
 import { machineOf } from '@/features/machines/store'
 import {
@@ -20,20 +20,21 @@ import type { AoskRole } from '../../../../../shared/types/ai'
 import type { PromptOptimizer } from '../PromptOptimize'
 import { useAoskRoutes } from '../AoskRoutes'
 import { useExecutionRoute } from './ExecutionRoute'
-import type { AoskMemory } from '../../../../../shared/types/aosk-storage'
+import type { AoskMemory, AoskStorageBridge } from '../../../../../shared/types/aosk-storage'
 import { useRuntime } from './useRuntime'
-import { hasReviewTrigger, recentEvidence, workspaceRoots } from './evidence'
+import { recentEvidence } from './evidence'
 import { supervisedAssessment } from './supervision'
-import { exactChecks } from './acceptance'
 import type { Action } from './commands'
 import { preparePlan } from './preparePlan'
 import { startCreated, type StageInput } from './startTask'
-import type { Report } from './record'
+import { reportModelFields, type Report } from './record'
 import { clearProjection, publishProjection, type View } from './Projection'
+import { changeReviewEvidence, reviewEvidenceSample, selectedReviewEdits, type ChangeReviewSelection } from './changeReview'
 export interface MonitorRequest {
   seq: number
   owner: string
-  action: Action
+  action: Action | 'changeReview'
+  selection?: ChangeReviewSelection
   argument?: string
 }
 export interface MonitorProps {
@@ -44,6 +45,26 @@ export interface MonitorProps {
   withDraft: (goal: string, submit: (compose: StageInput) => Promise<void>) => Promise<void>
   request: MonitorRequest | null
 }
+
+export function watchMonitorRevisions(
+  id: string,
+  rt: Pick<ReturnType<typeof useRuntime>, 'ref' | 'reload' | 'setError'>,
+  onChanged: AoskStorageBridge['onChanged'],
+) {
+  let active = true
+  // Cover a host save between the initial load and attaching this revision listener.
+  let refresh = Promise.resolve().then(() => { if (active) return rt.reload() })
+    .catch(error => { if (active) rt.setError(String(error)) })
+  const off = onChanged((sessionId, revision) => {
+    if (sessionId !== id) return
+    refresh = refresh.then(async () => {
+      await rt.ref.current.pending
+      if (active && revision > rt.ref.current.revision) await rt.reload()
+    }).catch(error => { if (active) rt.setError(String(error)) })
+  })
+  return () => { active = false; off() }
+}
+
 export function useMonitorController({ live, optimizer, text, withDraft, request }: MonitorProps) {
   const session = live.sessionId
   const id = session && machineOf(session) === 'local' ? session : null
@@ -71,7 +92,21 @@ export function useMonitorController({ live, optimizer, text, withDraft, request
   const [mode, setMode] = useState<Mode>('hybrid')
   const [budget, setBudget] = useState('')
   const [budgetPolicy, setBudgetPolicy] = useState<'dispatch' | 'hard'>('hard')
-  const routes = useAoskRoutes(task?.budget ?? (budget.trim() ? Number(budget) : null))
+  const routes = useAoskRoutes(execRoute.binding, task?.budget ?? (budget.trim() ? Number(budget) : null), id)
+  const keepBackgroundRoute = open || rt.record.supervise || rt.record.distill ||
+    (!!task && !['completed', 'cancelled'].includes(task.state))
+  const executionBound = !!execRoute.binding
+  useEffect(() => {
+    if (!id || !rt.ready || !keepBackgroundRoute || (!executionBound && !routes.selected)) return
+    let active = true
+    void routes.bind(locale === 'en-US' ? 'en' : 'zh').then(bound => {
+      if (!active) return
+      return rt.mutate(record => !active || JSON.stringify(record.backgroundRoutes) === JSON.stringify(bound)
+        ? record
+        : { ...record, backgroundRoutes: bound })
+    }).catch(error => { if (active) rt.setError(String(error)) })
+    return () => { active = false }
+  }, [id, rt.ready, keepBackgroundRoute, executionBound, locale, routes.bindingKey]) // eslint-disable-line react-hooks/exhaustive-deps
   const [view, setView] = useState<View>('standard')
   const [details, setDetails] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
@@ -80,8 +115,6 @@ export function useMonitorController({ live, optimizer, text, withDraft, request
   const [busy, setBusy] = useState<AoskRole | null>(null)
   const [trace, setTrace] = useState<Array<{ at: number; type: string; ref: string; detail: string }>>([])
   const flight = useRef<AbortController | null>(null)
-  const autoBlocked = useRef(new Set<AoskRole>())
-  const nextReview = useRef(0)
   const autoDispatch = useRef('')
   const anchor = useRef<HTMLButtonElement>(null)
   const handled = useRef(0)
@@ -105,33 +138,33 @@ export function useMonitorController({ live, optimizer, text, withDraft, request
     return Number(budget)
   }
 
-  async function assess(role: AoskRole, automatic = false, override?: string) {
-    if (!id || !rt.ready || flight.current || !snap) return
-    const name = override?.trim() || task?.spec.goal || target || (lastUser?.kind === 'user' ? lastUser.text : '')
+  async function assess(role: AoskRole) {
+    const api = window.pixelsky?.aosk
+    if (!api || !id || !rt.ready || flight.current || !snap) return
+    const name = task?.spec.goal || target || (lastUser?.kind === 'user' ? lastUser.text : '')
     if (!name) throw Error(tr('aosk.needGoal'))
-    const seen = automatic && (role === 'supervise' || role === 'distill') ? rt.ref.current.data.seen[role] : undefined
-    const evidence = recentEvidence(snap, seen)
-    if (automatic && !evidence.length) return
+    const candidates = recentEvidence(snap)
     const controller = new AbortController()
     flight.current = controller
     setBusy(role)
     try {
+      const ids = new Set(candidates.map(row => row.id))
+      const writeRefs = snap.items.filter(item => item.kind === 'file_change' && ids.has(item.id)).map(item => item.id)
+      const writes = writeRefs.length ? await api.inspectWrites(id, writeRefs) : {}
+      if (controller.signal.aborted || !rt.ref.current.live) return
+      const evidence = recentEvidence(snap, undefined, 20, writes)
       await supervisedAssessment({
         input: { role, goal: name, evidence, language: locale === 'en-US' ? 'en' : 'zh' },
         signal: controller.signal,
         call: routes.assess,
         items: snap.items,
-        roots: workspaceRoots(snap.record),
+        writes,
         scope: task?.id ?? 'session',
-        rulesOnly: automatic && autoBlocked.current.has(role),
         current: () => rt.ref.current.data,
         write: rt.mutate,
       })
     } catch (e) {
-      if (!controller.signal.aborted) {
-        if (automatic) autoBlocked.current.add(role)
-        throw e
-      }
+      if (!controller.signal.aborted) throw e
     } finally {
       if (flight.current === controller) {
         flight.current = null
@@ -153,7 +186,7 @@ export function useMonitorController({ live, optimizer, text, withDraft, request
       execution &&
       (execution.engine !== execRoute.binding?.engine || execution.channel !== execRoute.binding.channel)
     )
-      throw Error(tr('aoskRoute.unavailable'))
+      throw Error(tr('aoskExec.routeChanged'))
     let task = createTask({
       id: crypto.randomUUID(),
       sessionId,
@@ -228,6 +261,51 @@ export function useMonitorController({ live, optimizer, text, withDraft, request
     }
   }
 
+  async function reviewChanges(selection: ChangeReviewSelection) {
+    const api = window.pixelsky?.aosk
+    if (!id) throw Error(tr('aosk.remote'))
+    if (!api || !rt.ready || !snap) throw Error(tr('aosk.session'))
+    if (flight.current) throw Error(tr('aosk.busy'))
+    const edits = selectedReviewEdits(snap.items, selection)
+    if (!edits) throw Error(tr('aosk.changeReviewStale'))
+    if (!edits.length) throw Error(tr('aosk.changeReviewEmpty'))
+    const controller = new AbortController()
+    flight.current = controller
+    setBusy('review')
+    setDetails(true)
+    setView('monitor')
+    try {
+      const writes = await api.inspectWrites(id, reviewEvidenceSample(edits).map(edit => edit.id))
+      if (controller.signal.aborted || !rt.ref.current.live) return
+      const latest = getEngineState().snapshots[id]
+      if (!latest || !selectedReviewEdits(latest.items, selection)) throw Error(tr('aosk.changeReviewStale'))
+      const evidence = changeReviewEvidence(edits, writes)
+      if (!evidence.length) throw Error(tr('aosk.changeReviewUnavailable'))
+      const user = snap.items.find(item => item.id === selection.userItemId && item.kind === 'user')
+      const goal = (user?.kind === 'user' ? user.text.trim() : '') || task?.spec.goal || tr('aosk.changeReview')
+      const result = await routes.assess({
+        role: 'review', purpose: 'change-review', goal: goal.slice(0, 2400), evidence,
+        language: locale === 'en-US' ? 'en' : 'zh',
+      }, controller.signal)
+      if (controller.signal.aborted || !rt.ref.current.live) return
+      if (!result.ok) throw Error(result.detail || tr('aoskRoute.callFailed', { reason: result.problem }))
+      const report: Report = {
+        id: crypto.randomUUID(), role: 'review', purpose: 'change-review', userItemId: selection.userItemId ?? undefined, goal: goal.slice(0, 2400),
+        ...reportModelFields(result), at: Date.now(), usage: result.usage,
+        entries: result.entries.length ? result.entries : [{
+          kind: 'pending', origin: 'record', confidence: 1, evidenceIds: [evidence[0].id],
+          text: tr('aosk.changeReviewNoFindings'),
+        }],
+      }
+      await rt.mutate(r => ({ ...r, reports: [...r.reports, report].slice(-128) }))
+    } finally {
+      if (flight.current === controller) {
+        flight.current = null
+        setBusy(null)
+      }
+    }
+  }
+
   function invoke(action: Action, arg?: string) {
     setOpen(true)
     rt.setError('')
@@ -292,7 +370,6 @@ export function useMonitorController({ live, optimizer, text, withDraft, request
         break
       case 'supervise':
       case 'distill':
-        autoBlocked.current.delete(action)
         run(async () => {
           const enabling = !rt.ref.current.data[action]
           const bound = enabling ? await routes.bind(locale === 'en-US' ? 'en' : 'zh') : undefined
@@ -332,7 +409,11 @@ export function useMonitorController({ live, optimizer, text, withDraft, request
   useEffect(() => {
     if (request && request.seq !== handled.current) {
       handled.current = request.seq
-      actionRef.current(request.action, request.argument)
+      if (request.action === 'changeReview') {
+        setOpen(true)
+        const selection = request.selection
+        if (selection) run(() => reviewChanges(selection))
+      } else actionRef.current(request.action, request.argument)
     }
   }, [request])
   useEffect(
@@ -366,64 +447,9 @@ export function useMonitorController({ live, optimizer, text, withDraft, request
       if (id) clearProjection(id)
     }
   }, [id])
-  const latest = useRef({ assess, run, rt, snap, task })
-  latest.current = { assess, run, rt, snap, task }
   useEffect(() => {
-    if (!rt.ready || (!rt.record.supervise && !rt.record.distill)) return
-    const poll = () => {
-      const { rt, snap, assess, run } = latest.current
-      if (!snap || flight.current || Date.now() < nextReview.current) return
-      for (const role of ['supervise', 'distill'] as const) {
-        if (!rt.record[role] || (autoBlocked.current.has(role) && role === 'distill')) continue
-        const rows = recentEvidence(snap, rt.record.seen[role])
-        if (!rows.length || (snap.turnId && rows.length < 4 && !(role === 'supervise' ? hasReviewTrigger(snap.items, rows, workspaceRoots(snap.record)) : rows.some(r => r.kind !== 'public')))) continue
-        nextReview.current = Date.now() + 6000
-        run(() => assess(role, true))
-        break
-      }
-    }
-    const timer = setInterval(poll, 2000)
-    poll()
-    return () => clearInterval(timer)
-  }, [rt.ready, rt.record.supervise, rt.record.distill])
-  useEffect(() => {
-    if (
-      !rt.ready ||
-      !snap ||
-      !task ||
-      !reviewStage ||
-      task.mode !== 'automatic' ||
-      task.state !== 'awaiting_verification' ||
-      task.budget != null ||
-      snap.turnId ||
-      snap.pending.length ||
-      busy ||
-      rt.error ||
-      !exactChecks(reviewStage, snap.items).length
-    )
-      return
-    const signature = JSON.stringify([task.id, task.revision, reviewStage.id, reviewStage.turnId, reviewStage.attempt])
-    if (rt.record.autoReviewKey === signature) return
-    let reserved = false
-    run(() =>
-      rt
-        .mutate(r => {
-          const same =
-            r.task?.id === task.id &&
-            r.task.revision === task.revision &&
-            r.task.mode === 'automatic' &&
-            r.task.stages.some(
-              s => s.id === reviewStage.id && s.state === 'awaiting_verification' && s.turnId === reviewStage.turnId,
-            )
-          reserved = !!same && r.autoReviewKey !== signature
-          return reserved ? { ...r, autoReviewKey: signature } : r
-        })
-        .then(async () => {
-          if (reserved && rt.ref.current.data.autoReviewKey === signature && !flight.current)
-            await latest.current.assess('review')
-        }),
-    )
-  }, [rt.ready, snap, task, reviewStage, busy, rt.error, rt.record.autoReviewKey]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (id && rt.ready && window.pixelsky) return watchMonitorRevisions(id, rt, window.pixelsky.aosk.onChanged)
+  }, [id, rt.ready]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const stage = task && nextStage(task)
     if (

@@ -289,7 +289,7 @@ export function parseOneShot(stdout: string): OneShotReply {
   const models = j.modelUsage && typeof j.modelUsage === 'object' ? Object.keys(j.modelUsage) : []
   return {
     text,
-    model: models[0] ?? null,
+    model: models.length === 1 ? models[0]! : null,
     usage: u
       ? {
           input: n(u.input_tokens),

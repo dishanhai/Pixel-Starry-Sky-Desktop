@@ -9,7 +9,9 @@ import {
   type DispatchReceipt,
 } from './agnes-dispatch'
 import { agnesEffort } from './agnes-effort'
-import { CODEX_TODO_INSTRUCTIONS, startCodexTodo, TODO_SERVER, TODO_TOOL } from './todo'
+import { CodexTeam, TEAM_TOOL, teamScopeKey, teamTool } from './team'
+import { AGNES_DISPATCH_BRIEF, agnesContext } from './agnes-context'
+import { CODEX_TITLE_INSTRUCTIONS, CODEX_TODO_INSTRUCTIONS, requestedConversationTitle, startCodexTodo, TODO_SERVER, TODO_TOOL } from './todo'
 import {
   ADVISOR_FAILURE_TEXT,
   advisorCandidates,
@@ -554,6 +556,8 @@ function hasUsageCounts(value: unknown): boolean {
 
 export class CodexSession implements EngineSession {
   private procSharedHost = false
+  private team?: CodexTeam
+  private teamToolConfirmed = false
   private dispatchBridge?: Awaited<ReturnType<typeof startDispatchBridge>>
   private dispatchMode?: DispatchMode
   /** 起派遣组件时没成功的原因（docs/ui/codex-subagent-model.md §11） */
@@ -632,25 +636,33 @@ export class CodexSession implements EngineSession {
     if (!evaluation || !ids.includes(settings.evaluator))
       return { reason: 'Agnes has no available evaluator for this session.' }
     const combined = AbortSignal.any([signal, this.dispatchAbort.signal])
-    if (settings.evaluatorPicksModel) await this.options.advisorPublicMetadata?.refresh()
-    if (combined.aborted || this.nativeTurnId !== input.turnId)
-      return { reason: 'Agnes canceled evaluation because the parent turn ended.' }
+    // Public price hints are optional. Refresh the cache without spending the hook's time budget.
+    if (settings.evaluatorPicksModel) void this.options.advisorPublicMetadata?.refresh().catch(() => undefined)
+    const supported = catalog.find(candidate => candidate.id === settings.evaluator)?.efforts
+    const effortForClassification = (['low', 'medium'] as const).find(effort => supported?.includes(effort))
     const candidates = settings.evaluatorPicksModel
       ? advisorCandidates(settings, ids, this.options.modelDetails?.(), this.options.advisorPublicMetadata)
       : []
+    const context = await agnesContext(this.ctx.items?.() ?? [], this.ctx.record().cwd, this.env.CODEX_HOME || join(homedir(), '.codex'))
+    if (combined.aborted || this.nativeTurnId !== input.turnId)
+      return { reason: 'Agnes canceled evaluation because the parent turn ended.' }
     let reason = 'Agnes did not return a recommendation.'
     const estimate = await evaluateAdvisor(
       settings.evaluator,
       input.task,
       evaluation,
       candidates,
-      12_000,
+      30_000, // Leave room for the hook's 33s transport deadline and 36s native timeout.
       combined,
       failure => {
         reason = ADVISOR_FAILURE_TEXT[failure]
       },
+      effortForClassification,
+      context,
     )
-    if (!estimate || combined.aborted) return { reason }
+    if (combined.aborted || this.nativeTurnId !== input.turnId)
+      return { reason: 'Agnes canceled evaluation because the parent turn ended.' }
+    if (!estimate) return { reason }
     const current = this.currentAdvisor()
     if (JSON.stringify(current) !== JSON.stringify(settings))
       return { reason: 'Agnes configuration changed during evaluation.' }
@@ -704,6 +716,10 @@ export class CodexSession implements EngineSession {
     baseline: ReturnType<typeof tokenCounts>
     usageSeen: boolean
     cacheReported: boolean
+    /** A supervisor check owns a new native turn and has no authority to change a user's goal or approvals. */
+    aoskInputId?: string
+    aoskInputReceived?: boolean
+    titleRequest?: { title: string; before: string }
     /** Codex 自己开的一轮（目标模式接着做），不是像素星空发的 */
     auto?: boolean
     /** 自己开的一轮已经告诉宿主了（turn_started） */
@@ -855,7 +871,11 @@ export class CodexSession implements EngineSession {
     this.askFlag = askFlag
     this.startup = 'pending'
     const record = this.ctx.record()
+    this.team?.close()
+    this.team = undefined
+    this.teamToolConfirmed = false
     const shared = !!this.options.sharedHost && !viaGateway(record)
+    const teamTools = !shared && this.ctx.codexTeamFile && this.options.version && versionAtLeast(this.options.version, '0.174.0') ? [teamTool] : undefined
     const extensions = this.ctx.extensions
     if (
       shared &&
@@ -909,7 +929,7 @@ export class CodexSession implements EngineSession {
     const localDispatch = this.dispatchBridge
     const todo = shared
       ? null
-      : await startCodexTodo().catch(error => {
+      : await startCodexTodo(title => this.conversationTitle(title)).catch(error => {
           log.warn('Could not start the Codex TODO tool', { reason: describeError(error) })
           return null
         })
@@ -996,6 +1016,12 @@ export class CodexSession implements EngineSession {
           string(ownConfig.developer_instructions),
           record.extraDirs?.length ? extraDirsNote(record.extraDirs) : '',
           todo ? CODEX_TODO_INSTRUCTIONS : '',
+          todo ? CODEX_TITLE_INSTRUCTIONS : '',
+          teamTools ? 'For explicitly enabled PixelSky agent teams, use pixelsky_team for the shared task pool, artifact handoff and independent review. Use native collaboration to spawn, message or wake teammates. Give children the task ID. If a child lacks the team tool, it may emit one standalone public assistant message PIXELSKY_TEAM followed by a JSON object with action claim, release, submit or review (using the same fields as the team tool); obtain confirmation from the lead. Never claim delivery, receipt or review without evidence.' : '',
+          localDispatch ? AGNES_DISPATCH_BRIEF : '',
+          localDispatch && this.dispatchMode === 'force'
+            ? 'For Agnes forced dispatch, use fork_turns="none" (fork_context=false with the legacy tool). Include the context the worker needs in the dispatch message.'
+            : '',
         ]
           .filter(Boolean)
           .join('\n\n'),
@@ -1009,6 +1035,11 @@ export class CodexSession implements EngineSession {
             : this.settings.permissionMode === 'plan'
               ? 'read-only'
               : 'workspace-write',
+      }
+      const startThread = async () => {
+        const result = await proc.request('thread/start', { ...threadParams, ...(teamTools ? { dynamicTools: teamTools } : {}) })
+        this.teamToolConfirmed = !!teamTools
+        return result
       }
       let thread: Message,
         resumeFailed = false,
@@ -1043,7 +1074,7 @@ export class CodexSession implements EngineSession {
           if (/thread not found|no rollout found/i.test(describeError(error))) {
             // A genuinely missing rollout can still be reconstructed from PixelSky history.
             lost = `thread/resume: ${describeError(error)}`
-            thread = await proc.request('thread/start', threadParams)
+            thread = await startThread()
             resumeFailed = true
           } else if (modelProvider && /cannot change this thread's model provider/i.test(describeError(error))) {
             // An explicit provider change needs a fork; never discard the thread if the fork fails.
@@ -1068,7 +1099,7 @@ export class CodexSession implements EngineSession {
             if (shared || !proc.alive) throw error
             // 找不到截断点或回退失败：不能带着没截断的上下文继续，改用新线程
             lost = `thread/revert: ${describeError(error)}`
-            thread = await proc.request('thread/start', threadParams)
+            thread = await startThread()
             rewindFailed = true
           }
       } else if (record.pendingFork)
@@ -1082,9 +1113,9 @@ export class CodexSession implements EngineSession {
         } catch (error) {
           if (shared || !proc.alive) throw error
           lost = `thread/fork: ${describeError(error)}`
-          thread = await proc.request('thread/start', threadParams)
+          thread = await startThread()
         }
-      else thread = await proc.request('thread/start', threadParams)
+      else thread = await startThread()
       this.threadId = string(object(thread.thread).id)
       this.threadName = string(object(thread.thread).name)
       this.threadModel = string(thread.model) || null
@@ -1098,6 +1129,9 @@ export class CodexSession implements EngineSession {
       this.modeModel = heldDefault ? string(heldSettings.model) || null : null
       this.modeEffort = heldDefault ? string(heldSettings.reasoning_effort) || null : null
       if (!this.threadId) throw new Error('Codex did not return a thread ID')
+      this.team = !shared && this.ctx.codexTeamFile
+        ? new CodexTeam(this.ctx.codexTeamFile(teamScopeKey(record.cwd, this.threadId)), this.threadId)
+        : undefined
       this.ctx.setEngineSessionId(this.threadId)
       this.own(this.threadId)
       this.syncThreadName()
@@ -1164,6 +1198,7 @@ export class CodexSession implements EngineSession {
                 },
               ]
             : []),
+          ...(!shared && this.ctx.codexTeamFile ? [{ name: 'team', description: '智能体团队：/team on 启用，/team 查看任务池、通信与交叉审计', source: 'engine' as const, builtin: true, invocation: 'slash' as const }] : []),
           ...this.skills,
         ],
       })
@@ -1205,6 +1240,24 @@ export class CodexSession implements EngineSession {
       }
     }
   }
+  private conversationTitle(title?: string): string {
+    const record = this.ctx.record()
+    if (title === undefined) return record.title
+    const active = this.active
+    const request = active?.titleRequest
+    if (this.closed || !this.nativeTurnId || !active || !request || request.title !== title || request.before !== record.title || !this.ctx.renameSession)
+      throw new Error('Rename requires the exact title from the current user request. Try: 把当前对话标题改成「新标题」.')
+    const saved = this.ctx.renameSession(title).title
+    active.titleRequest = undefined
+    if (saved !== record.title) {
+      this.ctx.emit({ type: 'item_completed', item: {
+        kind: 'notice', id: 'cx-title-' + randomUUID(), level: 'info', text: `对话标题已更新：${saved}`, detail: null,
+      } })
+      this.syncThreadName()
+    }
+    return saved
+  }
+
   /**
    * 经网关的线程在 Codex 自己的列表里打不开：名字带上「[像素星空]」前缀，跟着会话标题改；
    * 改用自己的账号接着聊时去掉前缀。改名失败（老版本 Codex 没有这个接口）不影响对话
@@ -1319,9 +1372,10 @@ export class CodexSession implements EngineSession {
     seed?: ChatSeed,
     _handoffImages?: ImageAttachment[],
     audio: FileAttachment[] = [],
+    aoskReadOnly?: true,
   ): void {
     this.cancelPrediction()
-    if (this.active?.auto && this.nativeTurnId) {
+    if (!aoskReadOnly && this.active?.auto && this.nativeTurnId) {
       // 目标模式下 Codex 自己开的一轮还在跑（宿主派发这条时它刚开始）：这条消息接管那一轮，不另报它的结束
       // （宿主的「一轮结束」不分是哪一轮，会把这条当成做完）；翻译器和用量起点沿用，run() 再把消息送进那一轮
       this.active.id = turnId
@@ -1340,7 +1394,7 @@ export class CodexSession implements EngineSession {
       this.ctx.emit({ type: 'turn_completed', turnId, outcome: 'failed', error: 'Codex turn already running' })
       return
     }
-    this.startActive(turnId)
+    this.startActive(turnId, aoskReadOnly ? userItemId : undefined)
     this.nativeTurnId = null
     // 上次停掉的压缩一直没报 turn/started：不能把这一轮的当成它去中断
     this.stoppedCompaction = false
@@ -1358,7 +1412,7 @@ export class CodexSession implements EngineSession {
     if (!this.gen.running) this.gen.begin()
   }
 
-  private startActive(turnId: string): void {
+  private startActive(turnId: string, aoskInputId?: string): void {
     this.reviewStopped = false
     this.gen.reset()
     this.active = {
@@ -1368,6 +1422,7 @@ export class CodexSession implements EngineSession {
       baseline: { ...this.totals },
       usageSeen: false,
       cacheReported: true,
+      aoskInputId,
     }
     this.translator = new CodexTranslator(
       event => this.ctx.emit(event),
@@ -1380,6 +1435,22 @@ export class CodexSession implements EngineSession {
     this.blocked = null
     this.retryShown = false
   }
+  private teamCommand(text: string, id: string, mode: 'normal' | 'guidance', attachments: number): boolean {
+    if (!/^\/team(?:\s|$)/i.test(text.trim())) return false
+    const arg = text.trim().slice(5).trim()
+    this.ctx.emit({ type: 'input_ack', id, state: 'consumed', mode })
+    try {
+      if (!this.team) throw new Error('此主机未提供本地 Codex 团队管理；没有向外部会话转发。')
+      if (attachments) throw new Error('/team 不接受附件。')
+      if (arg === 'on' || arg === 'off') this.team.toggle(arg === 'on')
+      else if (arg && arg !== 'messages' && !/^#?\d+$/.test(arg)) throw new Error('用法：/team [on|off|messages|#编号]')
+      const capability = !this.teamToolConfirmed && this.team.enabled() && (!arg || arg === 'on')
+        ? '\n此线程未确认已注册团队工具（恢复的旧对话不会被重建）。可记录原生通信及明确的公开任务回执；要完整工具请新建本地 Codex 0.174+ 对话。' : ''
+      this.goalNotice(this.team.summary(arg) + capability)
+    } catch (error) { this.goalNotice((error as Error).message, 'warn') }
+    return true
+  }
+
   private async run(
     text: string,
     userItemId: string,
@@ -1389,9 +1460,20 @@ export class CodexSession implements EngineSession {
   ): Promise<void> {
     let replay = given
     const active = this.active
+    const requestedTitle = requestedConversationTitle(text)
+    if (active && !active.aoskInputId && requestedTitle)
+      active.titleRequest = { title: requestedTitle, before: this.ctx.record().title }
+    if (active?.aoskInputId && this.options.sharedHost && !viaGateway(this.ctx.record()))
+      throw new Error('AOSK cannot start an exclusive read-only turn on a shared Codex host')
     await this.open()
     if (!this.active || this.active !== active || this.closed) return
+    if (active.aoskInputId && text.trimStart().startsWith('/'))
+      throw new Error('AOSK evidence checks cannot run session commands')
     // 目标模式的命令：不发给模型（docs/ui/codex-goal.md §2）
+    if (this.teamCommand(text, userItemId, 'normal', attachments.length + audio.length)) {
+      if (this.active === active && !this.nativeTurnId) this.finish('completed', null)
+      return
+    }
     const goal = parseGoalCommand(text)
     if (goal) return this.runGoal(goal, active, userItemId, attachments)
     if (this.adopting) {
@@ -1590,6 +1672,11 @@ export class CodexSession implements EngineSession {
         this.emitFlags()
       }
       if (this.active !== active || this.closed) return
+      if (active.aoskInputId) {
+        await this.readGoal(this.proc!, true)
+        if (this.active !== active || this.closed) return
+        if (this.goalState?.status === 'active') throw new Error('AOSK evidence checks cannot take over an active Codex goal')
+      }
       const collab = this.collaboration()
       const tier = this.serviceTier()
       log.info('Codex 这一轮的服务档位', {
@@ -1603,7 +1690,9 @@ export class CodexSession implements EngineSession {
         threadId: this.threadId,
         clientUserMessageId: userItemId,
         input: this.input(body, images, audio),
-        ...codexPermission(this.settings.permissionMode, this.ctx.record().cwd, this.ctx.record().extraDirs),
+        ...(active.aoskInputId
+          ? { approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly', networkAccess: false } }
+          : codexPermission(this.settings.permissionMode, this.ctx.record().cwd, this.ctx.record().extraDirs)),
         ...this.reviewer(),
         ...(this.settings.model ? { model: this.settings.model } : {}),
         ...(this.settings.effort ? { effort: this.settings.effort } : {}),
@@ -1622,8 +1711,12 @@ export class CodexSession implements EngineSession {
         this.markFinished(turnId)
         this.proc?.request('turn/interrupt', { threadId: this.threadId, turnId }).catch(() => {})
       }
-      this.ctx.emit({ type: 'input_ack', id: userItemId, state: 'consumed', mode: 'normal' })
-      if (this.active === active) await this.releaseGoal(text, userItemId)
+      if (active.aoskInputId && !turnId) throw new Error('Codex did not confirm the AOSK turn ID')
+      if (!active.aoskInputReceived) {
+        this.ctx.emit({ type: 'input_ack', id: userItemId, state: 'consumed', mode: 'normal' })
+        if (active.aoskInputId) active.aoskInputReceived = true
+      }
+      if (this.active === active && !active.aoskInputId) await this.releaseGoal(text, userItemId)
     }
   }
   /**
@@ -1808,7 +1901,8 @@ export class CodexSession implements EngineSession {
     attachments: ImageAttachment[] = [],
     audio: FileAttachment[] = [],
   ): Promise<void> {
-    if (!this.active || !this.nativeTurnId || !this.options.steeringValidated)
+    if (this.active && !this.active.aoskInputId && this.teamCommand(text, id, 'guidance', attachments.length + audio.length)) return
+    if (!this.active || this.active.aoskInputId || !this.nativeTurnId || !this.options.steeringValidated)
       throw new Error('Codex active turn cannot accept guidance')
     this.guidance.set(id, { text, attachments, accepted: false, observed: false })
     try {
@@ -1998,6 +2092,17 @@ export class CodexSession implements EngineSession {
       return
     }
     const eventThread = string(params.threadId)
+    if (!this.closed && !this.active?.aoskInputId && (method === 'item/started' || method === 'item/completed') && eventThread && this.team) {
+      const item = object(params.item)
+      if ((item.type === 'subAgentActivity' && item.kind === 'started') || (method === 'item/completed' &&
+        (['collabAgentToolCall', 'collabToolCall'].includes(string(item.type)) ||
+          (item.type === 'agentMessage' && string(item.text).startsWith('PIXELSKY_TEAM '))))) {
+        try {
+          const notice = this.team.observe(eventThread, item)
+          if (notice) this.goalNotice(notice)
+        } catch (error) { this.goalNotice('团队记录失败：' + describeError(error), 'warn') }
+      }
+    }
     if (eventThread && this.prediction && eventThread === this.prediction.thread)
       return this.predictionEvent(method, params)
     // 子智能体线程的事件只记进追踪（工具次数、token）
@@ -2030,9 +2135,14 @@ export class CodexSession implements EngineSession {
     if (!this.active && method === 'item/completed' && object(params.item).type === 'subAgentActivity')
       return this.translator.subagent(object(params.item), true)
     // Codex 自己开的一轮（目标模式接着做）：没有进行中的轮次、也不是自己刚发的 turn/start
-    if (!this.active && method === 'turn/started' && !this.startInFlight && !this.closed) {
+    if (method === 'turn/started' && !this.startInFlight && !this.closed) {
       const id = string(object(params.turn).id)
-      if (id && !this.finishedTurns.has(id)) this.beginAuto()
+      if (id && !this.finishedTurns.has(id)) {
+        // A native goal started while the check was preparing its request. Let the native turn keep its identity.
+        if (this.active?.aoskInputId && !this.nativeTurnId)
+          this.finish('failed', 'A native Codex turn started before the AOSK check')
+        if (!this.active) this.beginAuto()
+      }
     }
     if (!this.active) return
     const eventTurn = string(params.turnId || object(params.turn).id)
@@ -2072,14 +2182,35 @@ export class CodexSession implements EngineSession {
       } else if (item.type === 'userMessage') {
         const id = string(item.clientId || item.clientUserMessageId),
           pending = this.guidance.get(id)
-        if (pending) {
+        if (id && this.active.aoskInputId === id && !this.active.aoskInputReceived && eventTurn === this.nativeTurnId) {
+          this.active.aoskInputReceived = true
+          this.ctx.emit({ type: 'input_ack', id, state: 'consumed', mode: 'normal' })
+        }
+        if (pending && !pending.observed) {
           pending.observed = true
+          const title = requestedConversationTitle(pending.text)
+          if (eventTurn === this.nativeTurnId)
+            this.active.titleRequest = title ? { title, before: this.ctx.record().title } : undefined
           if (pending.accepted) this.consume(id)
         }
       } else {
         this.clearRetry()
         if (method === 'item/started' && (item.type === 'reasoning' || item.type === 'agentMessage')) this.startGen()
         this.translator.item(item, method === 'item/completed')
+        if (method === 'item/completed' && item.type === 'subAgentActivity' && item.kind === 'completed') {
+          const child = string(item.agentThreadId)
+          const translator = this.translator
+          const childTurn = translator.childChangeTurn(child)
+          if (childTurn) {
+            void this.proc?.request('thread/read', { threadId: child, includeTurns: true }).then(result => {
+              if (this.closed || this.translator !== translator) return
+              const thread = object(object(result).thread)
+              // A fork may contain copied parent history. Only merge the observed native child turn.
+              const own = array(thread.turns).map(object).find(turn => turn.id === childTurn)
+              for (const row of array(own?.items)) translator.childFileChange(child, object(row), string(thread.cwd) || undefined)
+            }).catch(() => {})
+          }
+        }
       }
     } else if (
       /^item\/(agentMessage|plan)\/delta$|^item\/reasoning\/summaryTextDelta$|^item\/commandExecution\/outputDelta$/.test(
@@ -2231,6 +2362,18 @@ export class CodexSession implements EngineSession {
       this.proc?.respondError(id, 'No matching active turn')
       return
     }
+    if (method === 'item/tool/call' && params.tool === TEAM_TOOL && !params.namespace) {
+      if (!this.team || this.active.aoskInputId || !thread || !string(params.turnId)) {
+        this.proc?.respondError(id, 'Team not available on this route or read-only turn')
+        return
+      }
+      try {
+        const result = this.team.call(thread, string(params.callId), params.arguments)
+        if (thread === this.threadId && result.success) this.teamToolConfirmed = true
+        this.proc?.respond(id, result)
+      } catch (error) { this.proc?.respondError(id, describeError(error)) }
+      return
+    }
     const agent = this.translator.agents.get(thread)?.label ?? thread.slice(0, 8)
     const title = (main: string, sub: string): string => (subagent ? sub.replace('{agent}', agent) : main)
     const key = String(id),
@@ -2316,6 +2459,10 @@ export class CodexSession implements EngineSession {
       request.canAllow !== false &&
       (request.kind === 'command' || request.kind === 'file_change' || method === 'item/permissions/requestApproval')
     this.approvals.set(key, { id, method, params, request })
+    if (this.active.aoskInputId) {
+      this.answer(key, { type: 'deny' })
+      return
+    }
     // 当前轮次的原生沙箱设置不能热切换，完全放行后在适配层处理其余审批。
     // 问答和 MCP 输入仍交给用户填写。
     if (this.settings.permissionMode === 'full' && request.canAllowAll) {
@@ -2737,13 +2884,17 @@ export class CodexSession implements EngineSession {
   }
 
   /** 打开线程后读一次目标（恢复的线程可能带着目标）；旧版 Codex 没有这组接口时记下来，菜单里不列 /goal */
-  private async readGoal(proc: CodexProcess): Promise<void> {
+  private async readGoal(proc: CodexProcess, requireEvidence = false): Promise<void> {
     if (!this.threadId) return
     try {
       const result = await proc.request('thread/goal/get', { threadId: this.threadId }, 10_000)
+      const raw = object(result).goal
+      const goal = codexGoal(raw)
+      if (requireEvidence && raw !== null && !goal) throw new Error('Codex did not confirm its current goal state')
       this.goalSupported = true
-      this.setGoal(codexGoal(object(result).goal), false)
+      this.setGoal(goal, false)
     } catch (error) {
+      if (requireEvidence && !goalUnsupported(error)) throw error
       this.goalSupported = false
       if (!goalUnsupported(error)) log.info('读不到 Codex 线程的目标', { error: describeError(error) })
     }
@@ -2841,6 +2992,8 @@ export class CodexSession implements EngineSession {
 
   async close(opts: CloseOptions = {}): Promise<void> {
     this.closed = true
+    this.team?.close()
+    this.team = undefined
     this.dispatchBridge?.close()
     this.dispatchBridge = undefined
     // 还在启动（opening）时线程 id 还没拿到，但进程可能马上就接上记录里的线程：按记录里的登记

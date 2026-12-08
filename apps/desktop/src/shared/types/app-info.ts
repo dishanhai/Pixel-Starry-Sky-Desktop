@@ -12,6 +12,12 @@ export interface CloudRouteInfo {
   probe: { id: 'cdn' | 'direct'; ms: number | null }[]
 }
 
+export interface AppNetworkCheck {
+  localIps: string[]
+  publicIp: string | null
+  regionCode: string | null
+}
+
 export interface AppInfo {
   /** 显示名：像素星空 */
   name: string

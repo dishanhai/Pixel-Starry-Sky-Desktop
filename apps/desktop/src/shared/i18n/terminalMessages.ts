@@ -65,6 +65,10 @@ export const terminalMessages = {
   'nativeChat.reasoningVerdict.correct': { zh: '正确', en: 'Correct' },
   'nativeChat.reasoningVerdict.wrong': { zh: '答案错误', en: 'Wrong answer' },
   'nativeChat.reasoningVerdict.format': { zh: '格式不符', en: 'Invalid format' },
+  'nativeChat.reasoningDeadline': {
+    zh: '客户端在 {p0} 分钟内未收到完整结果，已停止本次请求，未自动重试。',
+    en: 'The client did not receive a complete result within {p0} minutes. The request was stopped and not retried.',
+  },
   'nativeChat.reasoningVerdict.failed': {
     zh: '请求失败，已停止剩余题目',
     en: 'Request failed; remaining questions were stopped',

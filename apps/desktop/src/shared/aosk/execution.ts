@@ -20,6 +20,8 @@ export function isExecutionRoute(value: unknown): value is ExecutionRoute {
   )
 }
 
+export type StageModel = Pick<EngineModel, 'id' | 'efforts'> & Partial<Pick<EngineModel, 'label' | 'resolved' | 'isDefault'>>
+
 type BoundSession = Pick<SessionRecord, 'engine' | 'model' | 'effort' | 'platform' | 'provider' | 'nextEngine'>
 export function currentChannel(r: Pick<BoundSession, 'platform' | 'provider'>): string {
   return r.platform ? 'platform:' + r.platform.groupId : r.provider ? 'custom:' + r.provider.id : 'self'
@@ -28,7 +30,7 @@ export function currentChannel(r: Pick<BoundSession, 'platform' | 'provider'>): 
 export function allowedEfforts(
   model: string | null,
   current: string | null,
-  models: readonly EngineModel[],
+  models: readonly StageModel[],
   flags?: Pick<SessionFlags, 'efforts'>,
 ): readonly Effort[] {
   if (flags?.efforts?.model === model && model === current) return flags.efforts.efforts
@@ -41,8 +43,9 @@ export function allowedEfforts(
 export function executionSettings(
   route: ExecutionRoute | undefined,
   r: BoundSession,
-  models: readonly EngineModel[],
+  models: readonly StageModel[],
   flags?: Pick<SessionFlags, 'efforts'>,
+  gatewayModels: readonly StageModel[] = [],
 ): QueueSettings | undefined {
   if (!route) return undefined
   if (
@@ -52,10 +55,10 @@ export function executionSettings(
     (r.nextEngine && r.nextEngine !== r.engine)
   )
     throw Error('AOSK_REJECTED: Execution channel or engine changed')
-  const owned = route.channel === 'self' ? models : []
-  if (route.model !== r.model && !owned.some(m => m.id === route.model))
+  const allowed = route.channel === 'self' ? models : gatewayModels
+  if (route.model !== r.model && !allowed.some(m => m.id === route.model))
     throw Error('AOSK_REJECTED: Stage model is no longer available on this channel')
-  if (route.effort !== null && !allowedEfforts(route.model, r.model, owned, flags).includes(route.effort))
+  if (route.effort !== null && !allowedEfforts(route.model, r.model, allowed, flags).includes(route.effort))
     throw Error('AOSK_REJECTED: Selected reasoning effort is unavailable')
   return {
     engine: r.engine,
@@ -69,7 +72,7 @@ export function executionSettings(
 /** Restrict automatic model choices to the existing authorized source. Economics is inferred from catalog names only. */
 export function recommendExecution(
   r: ExecutionRoute,
-  models: readonly EngineModel[],
+  models: readonly StageModel[],
   flags: Pick<SessionFlags, 'efforts'> | undefined,
   preference: Preference,
 ): ExecutionRoute {

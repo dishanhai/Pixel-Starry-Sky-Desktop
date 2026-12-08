@@ -23,6 +23,8 @@ import { OpenInButton } from '@/features/editor/OpenInButton'
 import { useMinimal } from '@/features/appearance/ThemeProvider'
 import { GitCount, TerminalDot } from './HeaderBadges'
 import { openMachineManager } from '@/features/machines/store'
+import { LayoutDashboard } from 'lucide-react'
+import { setConversationInfoOpen, useConversationInfoOpen, useFocusedConversation } from '@/features/panel/overview/conversationInfo'
 
 const PAGE_SECTIONS = { 'page:mobile': 'mobile', 'page:extensions': 'extensions' } as const
 
@@ -35,6 +37,8 @@ export function LayoutActionButton({ action, placement }: { action: LayoutAction
     <span data-layout-slot={action} className="contents">
       {isFooterAction(action) ? (
         <SidebarActionButton action={action} compact={compact} />
+      ) : action === 'tool:overview' ? (
+        <ConversationInfoButton compact={compact} />
       ) : action === 'git' || isToolAction(action) ? (
         <ToolButton action={action} compact={compact} />
       ) : isPageAction(action) ? (
@@ -47,6 +51,25 @@ export function LayoutActionButton({ action, placement }: { action: LayoutAction
 }
 
 /** 打开右侧面板的那一页；已经在显示时再点收起面板（docs/ui/git-panel.md §1.1） */
+function ConversationInfoButton({ compact }: { compact: boolean }) {
+  useI18n()
+  const sessionId = useFocusedConversation()
+  const open = useConversationInfoOpen(sessionId)
+  const mode = useAppMode()
+  const page = usePage()
+  if (mode === 'code' || page !== 'workbench' || !sessionId) return null
+  return (
+    <IconButton
+      icon={LayoutDashboard}
+      label={tr(open ? 'overview.closeConversationInfo' : 'overview.conversationInfo')}
+      style={compact ? SEGMENT_ICON : undefined}
+      aria-expanded={open}
+      active={open}
+      onClick={() => setConversationInfoOpen(sessionId, !open)}
+    />
+  )
+}
+
 function ToolButton({ action, compact }: { action: 'git' | ToolAction; compact: boolean }) {
   useI18n()
   const { icons } = useSidebarPrefs()

@@ -1,6 +1,6 @@
 // 「关于」页用的应用信息：主进程提供，规格见 docs/ui/settings.md §5
 
-import type { AppInfo, AppLink, WhatsNewPatch, WhatsNewState } from '../shared/types/app-info'
+import type { AppInfo, AppLink, AppNetworkCheck, WhatsNewPatch, WhatsNewState } from '../shared/types/app-info'
 
 import type { NativeChatConnection, NativeChatReadFiles, NativeChatReply, NativeChatRequest } from '../shared/types/native-chat'
 
@@ -12,6 +12,7 @@ export interface AppInfoBridge {
   chatStop(id: string): Promise<void>
   onChatDelta(callback: (id: string, delta: string) => void): () => void
   getInfo(): Promise<AppInfo>
+  checkNetwork(): Promise<AppNetworkCheck>
   open(link: AppLink): Promise<void>
   /** 更新后的「更新内容」弹窗：要不要弹、是否关了提示 */
   whatsNew(): Promise<WhatsNewState>

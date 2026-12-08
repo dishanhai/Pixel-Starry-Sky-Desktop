@@ -25,6 +25,13 @@ describe('mergeableRun', () => {
     expect(mergeableRun([q('0', { status: 'running' }), q('1'), q('2')])).toEqual(['1', '2'])
   })
 
+  it('keeps a supervisor check separate in either position', () => {
+    const check = q('check', { aoskReadOnly: true })
+    expect(mergeableRun([check, q('1'), q('2')])).toEqual([])
+    expect(mergeableRun([q('1'), check, q('2')])).toEqual([])
+    expect(mergeableRun([q('1'), q('2'), check])).toEqual(['1', '2'])
+  })
+
   it('只有一条、斜杠命令、发过的、引导、重连中都不合', () => {
     expect(mergeableRun([q('1')])).toEqual([])
     expect(mergeableRun([q('1'), q('2', { text: ' /compact' })])).toEqual([])

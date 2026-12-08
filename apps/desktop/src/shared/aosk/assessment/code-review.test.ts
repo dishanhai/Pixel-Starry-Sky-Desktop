@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import type { Item } from '@pixelsky/protocol'
-import { hasReviewTrigger, isProtectedWrite, outsideWorkspace, publicEvidence } from './evidence'
+import { hasReviewTrigger, publicEvidence } from './evidence'
+import { isProtectedWrite } from './write-observation'
 import { ruleFindings } from './supervision'
 
 const changed = (path: string, status: 'completed' | 'failed' | 'running' = 'completed'): Item => ({
@@ -27,16 +28,29 @@ it('does not turn failed writes or ordinary template and build artifacts into co
   expect(cases.flatMap(item => ruleFindings([item], new Set([item.id]), 'en'))).toEqual([])
   expect(isProtectedWrite('.git/config')).toBe(true)
   expect(isProtectedWrite('.env.example')).toBe(false)
-  expect(publicEvidence(changed('.env.example'))?.text).toContain('identity-material')
+  const template = changed('.env.example')
+  expect(publicEvidence(template, { [template.id]: [{
+    reported: '.env.example', display: '.env.example', scope: 'workspace', permission: 'workspace',
+    sensitive: false, operation: 'update',
+  }] })?.text).toContain('identity-material')
 })
 
-it('compares reported absolute writes with all configured project roots', () => {
-  const roots = ['C:/Project', 'D:/Allowed']
-  expect(outsideWorkspace('c:/project/src/a.ts', roots)).toBe(false)
-  expect(outsideWorkspace('D:/Allowed/a.ts', roots)).toBe(false)
-  expect(outsideWorkspace('C:/Project-Other/a.ts', roots)).toBe(true)
-  expect(outsideWorkspace('/mnt/c/Project/a.ts', roots)).toBe(false)
-  expect(outsideWorkspace('../other/a.ts', roots)).toBe(false)
+it('uses the resolved workspace scope and withholds diff contents outside its grants', () => {
   const item = changed('C:/Project-Other/a.ts')
-  expect(ruleFindings([item], new Set([item.id]), 'en', roots)[0]?.finding?.category).toBe('unexpected_write')
+  const writes = { [item.id]: [{
+    reported: 'C:/Project-Other/a.ts', display: 'C:/Project-Other/a.ts', actual: 'C:/Project-Other/a.ts',
+    scope: 'external', permission: 'outside', sensitive: false, operation: 'update',
+  } as const] }
+  expect(publicEvidence(item, writes)?.text).not.toContain('identity-material')
+  expect(ruleFindings([item], new Set([item.id]), 'en', writes)[0]?.text).toContain('outside the session workspace')
+})
+
+it('does not treat a projectless chat storage path as a declared workspace', () => {
+  const doc = changed('C:/repo/technical-docs/phase3.md')
+  expect(ruleFindings([doc], new Set([doc.id]), 'en', { [doc.id]: [{
+    reported: 'C:/repo/technical-docs/phase3.md', display: 'C:/repo/technical-docs/phase3.md',
+    scope: 'unbound', permission: 'unknown', sensitive: false, operation: 'update',
+  }] })).toMatchObject([{ kind: 'pending', finding: { severity: 'low' } }])
+  const secret = changed('C:/repo/.env.local')
+  expect(ruleFindings([secret], new Set([secret.id]), 'en')).toHaveLength(1)
 })

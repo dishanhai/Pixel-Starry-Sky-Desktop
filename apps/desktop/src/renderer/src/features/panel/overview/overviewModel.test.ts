@@ -17,7 +17,6 @@ import {
   contextRows,
   contextSplit,
   countsForUsage,
-  dockTarget,
   lastTurnDuration,
   mcpActions,
   modelUsage,
@@ -63,22 +62,6 @@ it('minimal layout retains approval alerts and module pins without changing the 
   expect(preferences.order).toEqual(order)
   expect(preferences.density).toBe('compact')
   expect(parseOverviewPrefs({ layout: '__proto__', density: 'anything' })).toEqual(DEFAULT_OVERVIEW_PREFS)
-})
-
-describe('dockTarget', () => {
-  const on = { panelOpen: true, focused: true, tab: 'overview', slot: 'slot' }
-  it('右栏开着、当前窗格、选中概况才停靠', () => {
-    expect(dockTarget(on)).toBe('slot')
-  })
-  it.each([
-    ['右栏关着', { panelOpen: false }],
-    ['别的窗格', { focused: false }],
-    ['别的标签', { tab: 'files' }],
-    ['全部标签关了', { tab: null }],
-    ['概况还没挂载', { slot: null }],
-  ])('%s：不停靠', (_, change) => {
-    expect(dockTarget({ ...on, ...change })).toBeNull()
-  })
 })
 
 describe('lastTurnDuration', () => {

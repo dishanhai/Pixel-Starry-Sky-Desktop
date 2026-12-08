@@ -1,29 +1,38 @@
 import { it, expect } from 'vitest'
-import { chooseRoleRoute, fallbackModel, parsePreference, routeId, type RoleRoute } from './routePolicy'
+import { migrateRoleRoutes, routeId, selectAoskRoute, sessionRoleRoute, type RoleRoute } from './routePolicy'
 
 const sub: RoleRoute = { source: 'codex', model: 'small' }
 const api: RoleRoute = { source: 'custom', providerId: 'fixture', model: 'large' }
-it('uses the catalog default only on an auto-selected missing model, never on quota or route denial', () => {
-  const auto = { mode: 'auto' as const, pins: {} }
-  expect(fallbackModel('plan', auto, sub, 'model', 'normal')).toBe('normal')
-  for (const failure of ['usageLimit', 'route', 'balance', 'rateLimit', 'notAuthorized', 'network'])
-    expect(fallbackModel('plan', auto, sub, failure, 'normal')).toBeNull()
-  expect(fallbackModel('plan', { mode: 'manual', pins: {} }, sub, 'model', 'normal')).toBeNull()
+
+it('follows the actual conversation, or uses one explicit channel with no fallback', () => {
+  expect(selectAoskRoute('', sub, [api])).toBe(sub)
+  expect(selectAoskRoute(routeId(api), sub, [sub, api])).toBe(api)
+  expect(selectAoskRoute(routeId(api), sub, [sub])).toBeNull()
+  expect(selectAoskRoute('', null, [api])).toBeNull()
 })
-it('follows the configured channel only in automatic mode', () => {
-  expect(chooseRoleRoute({ mode: 'auto', pins: { judge: routeId(api) } }, 'judge', sub, [sub, api])).toEqual(sub)
-  expect(chooseRoleRoute({ mode: 'auto', pins: {} }, 'judge', null, [api])).toBeNull()
+
+it('upgrades the reported manual configuration with only the supervisor pinned to all roles', () => {
+  const choice = migrateRoleRoutes({ mode: 'manual', pins: { supervise: routeId(sub), intent: '' } })
+  expect(choice).toBe(routeId(sub))
+  expect(selectAoskRoute(choice, api, [sub, api])).toBe(sub)
 })
-it('respects a removed endpoint or unbound manual role', () => {
-  const removed = { mode: 'mixed' as const, pins: { judge: routeId(api) } }
-  expect(chooseRoleRoute(removed, 'judge', sub, [sub])).toBeNull()
-  expect(chooseRoleRoute(removed, 'supervise', sub, [sub])).toEqual(sub)
-  expect(chooseRoleRoute({ mode: 'manual', pins: {} }, 'plan', sub, [sub])).toBeNull()
-  expect(chooseRoleRoute(removed, 'judge', sub, [sub, api])).toEqual(api)
+
+it('preserves matching legacy picks but does not guess which conflicting route to use', () => {
+  expect(migrateRoleRoutes({ mode: 'mixed', pins: { plan: routeId(api), judge: routeId(api) } })).toBe(routeId(api))
+  expect(migrateRoleRoutes({ mode: 'mixed', pins: { plan: routeId(api), judge: routeId(sub) } })).toBe('')
+  expect(migrateRoleRoutes({ mode: 'auto', pins: { judge: routeId(sub) } })).toBe('')
+  expect(migrateRoleRoutes({ mode: 'manual', pins: { unknown: 'x', judge: 42 } })).toBe('')
+  expect(migrateRoleRoutes(null)).toBe('')
 })
-it('validates persisted roles and strategy', () => {
-  expect(parsePreference({ mode: 'invalid', pins: { unknown: 'x', judge: 42, plan: routeId(sub) } })).toEqual({
-    mode: 'auto',
-    pins: { plan: routeId(sub) },
-  })
+
+it('uses the selected Codex session even before optional assistant catalogs load', () => {
+  expect(sessionRoleRoute({ engine: 'codex', channel: 'self', model: 'chosen', effort: 'high' }, []))
+    .toEqual({ source: 'codex', model: 'chosen' })
+})
+
+it('does not switch the selected paid group or custom endpoint', () => {
+  const available = [{ source: 'custom' as const, providerId: 'b', model: 'm' }, { source: 'platform' as const, model: 'm' }]
+  expect(sessionRoleRoute({ engine: 'codex', channel: 'custom:a', model: 'm', effort: null }, available)).toBeNull()
+  expect(sessionRoleRoute({ engine: 'codex', channel: 'platform:1', model: 'm', effort: null }, available))
+    .toEqual({ source: 'platform', model: 'm', groupId: '1' })
 })

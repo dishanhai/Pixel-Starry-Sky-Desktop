@@ -1,5 +1,6 @@
 import {
   Ellipsis,
+  LayoutDashboard,
   Keyboard,
   MessageSquare,
   PanelLeft,
@@ -7,7 +8,7 @@ import {
   Smartphone,
   SquareArrowOutUpRight,
 } from 'lucide-react'
-import { Fragment, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { cn, IconButton, SEGMENT_ICON, SEGMENT_TRACK, useToast } from '@/ui'
 import { ActionMenu, type MenuAction } from '@/ui/ActionMenu'
 import { isMac } from '@/features/layout/keybindings'
@@ -33,6 +34,8 @@ import { useOpenInActions } from '@/features/editor/OpenInButton'
 import { useEngineState } from '@/features/engine/store'
 import { machineOf } from '@/features/machines/store'
 import { viaGateway } from '@pixelsky/protocol'
+import { useOverviewAlert } from '@/features/panel/overview/overviewAlert'
+import { setConversationInfoOpen, useConversationInfoOpen } from '@/features/panel/overview/conversationInfo'
 
 interface SessionHeaderProps {
   title: string
@@ -88,6 +91,10 @@ export function SessionHeader({
   const [more, setMore] = useState<{ x: number; y: number } | null>(null)
   const moreLabel = text('更多')
   const record = useEngineState(s => s.sessions.find(session => session.record.id === sessionId)?.record)
+  // The workbench owns one header outside the embedded tabs; use its focused session.
+  const infoSession = sessionId && appMode !== 'code' && tui?.mode !== 'terminal' && !record?.dot ? sessionId : null
+  const infoOpen = useConversationInfoOpen(infoSession)
+  const infoAlert = useOverviewAlert(infoSession && !infoOpen ? infoSession : null)
   const toast = useToast()
   const [handingOff, setHandingOff] = useState(false)
   const canHandoff =
@@ -224,17 +231,33 @@ export function SessionHeader({
       </div>
       <div className="header-tools no-drag ml-auto flex shrink-0 items-center gap-0.5">
         <MachineSwitch />
-        {(headerItems.length > 0 || panelToggle !== null) && (
+        {(infoSession || headerItems.length > 0 || panelToggle !== null) && (
           <div data-header-group className={SEGMENT_TRACK}>
+            {infoSession && (
+              <span data-layout-slot="tool:overview" className="contents">
+                <IconButton
+                  data-conversation-info-toggle={infoSession}
+                  icon={LayoutDashboard}
+                  label={tr(infoOpen ? 'overview.closeConversationInfo' : 'overview.conversationInfo')}
+                  style={SEGMENT_ICON}
+                  className="relative"
+                  active={infoOpen}
+                  aria-expanded={infoOpen}
+                  onClick={() => setConversationInfoOpen(infoSession, !infoOpen)}
+                >
+                  {infoAlert && <span className="absolute top-1 right-1 size-1.5 rounded-full bg-warn" aria-hidden />}
+                </IconButton>
+              </span>
+            )}
+            {infoSession && headerItems === MINIMAL_HEADER && (
+              <span aria-hidden data-header-tools-sep className="mx-0.5 h-3.5 w-px shrink-0 bg-line" />
+            )}
             <ToolbarContext.Provider value={{ panelOpen, filesPanelOpen, onCloseFiles }}>
-              {headerItems.map(action => (
-                <Fragment key={action}>
-                  <LayoutActionButton action={action} placement="header" />
-                  {action === 'tool:overview' && headerItems === MINIMAL_HEADER && (
-                    <span aria-hidden data-header-tools-sep className="mx-0.5 h-3.5 w-px shrink-0 bg-line" />
-                  )}
-                </Fragment>
-              ))}
+              {headerItems
+                .filter(action => action !== 'tool:overview')
+                .map(action => (
+                  <LayoutActionButton key={action} action={action} placement="header" />
+                ))}
             </ToolbarContext.Provider>
             {headerItems.length > 0 && panelToggle !== null && (
               <span aria-hidden data-panel-sep className="mx-0.5 h-3.5 w-px shrink-0 bg-line" />

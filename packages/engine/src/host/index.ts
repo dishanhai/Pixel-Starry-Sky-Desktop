@@ -454,6 +454,11 @@ export class EngineHost {
     return this.m.events.releaseIdle(reason)
   }
 
+  codexNativeRemote(action: 'start' | 'pair') {
+    const adapter = this.ctx.adapters.codex
+    return adapter instanceof CodexAdapter ? adapter.nativeRemote(action) : { status: 'unsupported' as const }
+  }
+
   /** Yield the existing local Codex thread to the official remote-control host without stopping active work. */
   async handoffCodexToMobile(id: string): Promise<'released' | 'busy' | 'unsupported'> {
     const record = this.record(id)
@@ -699,6 +704,23 @@ export class EngineHost {
 
   async send(id: string, input: string | MessageInput): Promise<SendReceipt> {
     return this.m.queue.send(id, input)
+  }
+
+  async sendSupervisionCheck(id: string, input: MessageInput): Promise<SendReceipt> {
+    return this.m.queue.send(id, input, true)
+  }
+
+  /** A supervisor result is a public transcript item, independent of the native agent's turn stream. */
+  async publishSupervision(id: string, item: Extract<Item, { kind: 'aosk' }>): Promise<boolean> {
+    if (!this.executionRecord(id)) return false
+    await this.prepare(id)
+    if (!this.executionRecord(id)) return false
+    const snapshot = this.openSession(id).snapshot
+    if (snapshot.items.some(existing => existing.id === item.id)) return false
+    if (item.userItemId && snapshot.items.findLast(row => row.kind === 'user' && row.mode !== 'guidance')?.id !== item.userItemId)
+      return false
+    this.m.events.apply(id, { type: 'item_completed', item })
+    return true
   }
 
   async inspectContext(id: string, detail?: ContextDetailLevel): Promise<ContextDiagnostic> {

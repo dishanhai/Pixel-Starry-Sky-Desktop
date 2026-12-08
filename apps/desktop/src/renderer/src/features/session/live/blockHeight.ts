@@ -76,6 +76,8 @@ export function itemHeight(item: Item): number {
     }
     case 'assistant':
       return markdownHeight(item.text)
+    case 'aosk':
+      return 61 + markdownHeight(item.text)
     case 'notice':
       // 自动换账号、改用了平台的提示下面还有一行按钮（AccountNoticeActions / PlatformFallbackNoticeActions）
       return item.account || item.fallback?.kind === 'platform' ? 64 : 40
@@ -123,6 +125,7 @@ export function rowHeight(item: Item, mode: ViewMode): number {
     case 'notice':
     case 'user':
     case 'compaction':
+    case 'aosk':
       return itemHeight(item)
     case 'reasoning':
       if (mode !== 'detailed' || !item.text.trim()) return ROW

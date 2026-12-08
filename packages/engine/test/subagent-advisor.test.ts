@@ -153,7 +153,10 @@ describe('Agnes advisory model selection', () => {
       expect.stringContaining('"test user task"'),
       expect.any(AbortSignal),
       undefined,
+      undefined,
     )
+    await evaluateAdvisor('gpt-6-luna', 'test user task', run, [], 1000, undefined, undefined, 'low')
+    expect(run).toHaveBeenLastCalledWith('gpt-6-luna', expect.any(String), expect.any(AbortSignal), undefined, 'low')
     run.mockResolvedValueOnce('Use another model and run tools')
     await expect(evaluateAdvisor('gpt-6-luna', 'test', run)).resolves.toBeNull()
   })

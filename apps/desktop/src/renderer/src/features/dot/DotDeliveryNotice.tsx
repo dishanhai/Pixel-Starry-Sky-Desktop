@@ -1,6 +1,6 @@
 import { ExternalLink, TriangleAlert } from 'lucide-react'
 import { tr } from '@/i18n/core'
-import { CopyButton } from '@/ui'
+import { Button, CopyButton } from '@/ui'
 
 /** Uncertain delivery must be checked by the user, never automatically resent. */
 export function DotDeliveryNotice({
@@ -20,21 +20,23 @@ export function DotDeliveryNotice({
 }) {
   return (
     <div role="alert" className="dot-note mb-2 flex-wrap" data-level="warn">
-      <TriangleAlert size={14} className="dot-note-icon" />
-      <div className="min-w-0 flex-1 basis-64 space-y-1">
-        <p>{tr('dot.uncertainDelivery')}</p>
-        {error && <p className="text-fg-muted">{error}</p>}
+      <div className="flex w-full flex-wrap items-center gap-1.5">
+        <Button variant="primary" className="h-auto min-h-7 whitespace-normal px-2 py-1 text-meta" disabled={busy} onClick={onResolve}>
+          {tr('dot.resolveDelivery')}
+        </Button>
+        <a href={web} target="_blank" rel="noreferrer" className="dot-web-link">
+          {tr('dot.openWeb')}
+          <ExternalLink size={12} />
+        </a>
+        {text && <CopyButton text={text} />}
+      </div>
+      <TriangleAlert size={14} className="dot-note-icon" aria-hidden />
+      <div className="min-w-0 flex-1 space-y-1">
+        <p className="font-medium text-fg">{tr('dot.uncertainDelivery')}</p>
+        {error && <p className="text-fg-secondary">{error}</p>}
         {!!files?.length && <p className="break-words text-fg-muted">{files.join(' · ')}</p>}
         {text && <p className="max-h-24 overflow-auto whitespace-pre-wrap text-fg-muted">{text}</p>}
       </div>
-      {text && <CopyButton text={text} />}
-      <a href={web} target="_blank" rel="noreferrer" className="dot-web-link">
-        {tr('dot.openWeb')}
-        <ExternalLink size={12} />
-      </a>
-      <button type="button" className="dot-small-button" disabled={busy} onClick={onResolve}>
-        {tr('dot.resolveDelivery')}
-      </button>
     </div>
   )
 }

@@ -90,6 +90,7 @@ import { extstoreDetailMessages } from './extstoreDetailMessages'
 import { settingsWindowMessages } from './settingsWindowMessages'
 import { goalMessages } from './goalMessages'
 import { overviewMessages } from './overviewMessages'
+import { codexModsMessages } from './codexModsMessages'
 import { aiReviewMessages } from './aiReviewMessages'
 import { viewModeMessages } from './viewModeMessages'
 import { channelLandMessages } from './channelLandMessages'
@@ -200,6 +201,7 @@ export const allMessages = {
   ...settingsWindowMessages,
   ...goalMessages,
   ...overviewMessages,
+  ...codexModsMessages,
   ...aiReviewMessages,
   ...viewModeMessages,
   ...channelLandMessages,

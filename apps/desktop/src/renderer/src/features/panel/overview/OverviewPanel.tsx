@@ -1,15 +1,10 @@
 // 右栏「概况」：当前窗格那个会话的摘要和常用操作（规则 docs/ui/desktop-parity.md §3.1，样稿 docs/ui/session-overview-pill-mockup.html）
-import { Fragment, type ComponentType } from 'react'
-import { LayoutDashboard } from 'lucide-react'
+import { type ComponentType } from 'react'
+import { Cpu, FolderGit2, ListChecks, ShieldCheck } from 'lucide-react'
 import { cn } from '@/ui'
 import { useI18n } from '@/i18n/I18nProvider'
 import { tr, type TranslationKey } from '@/i18n/core'
 import { useEngineState } from '@/features/engine'
-import { usePaneState } from '@/features/panes/store'
-import { focusedTab } from '@/features/panes/tree'
-import { sessionTab } from '../connectors/ConnectorsPanel'
-import { EmptyState, PanelCard } from '../PanelSurface'
-import { setOverviewSlot } from '../overviewSlot'
 import { AttentionSection } from './AttentionSection'
 import { ChangesSection } from './ChangesSection'
 import { ChecksSection } from './ChecksSection'
@@ -41,6 +36,9 @@ import { orderedOverview } from './overviewModel'
 import { SessionHead } from './SessionHead'
 import { TasksSection } from './TasksSection'
 import { UsageSection } from './UsageSection'
+import { ModDisclosure, OverviewGroupContent, Section } from './Section'
+import { RequestMonitor } from '@/features/session/mods/RequestMonitor'
+import { toggle, type Mod, type Slot } from '@/features/session/mods/modRegistry'
 
 export interface SectionProps {
   sessionId: string
@@ -86,72 +84,82 @@ export const OVERVIEW_SECTIONS: readonly {
   { id: 'tasks', title: 'engine.labels.backgroundTask', Component: TasksSection },
 ]
 
-export const FOLDABLE_IDS = OVERVIEW_SECTIONS.filter(module => !module.required).map(module => module.id)
+const GROUPS = [
+  { id: 'task-control', title: 'overview.group.task', icon: ListChecks, sections: ['goal', 'progress', 'aosk', 'workflow', 'queue', 'tasks'] },
+  { id: 'model-execution', title: 'overview.group.execution', icon: Cpu, sections: ['env', 'routing', 'agents', 'context', 'usage'] },
+  { id: 'supervision-communication', title: 'overview.group.supervision', icon: ShieldCheck, sections: ['supervisor', 'transport', 'hooks', 'timeline'] },
+  { id: 'engineering-resources', title: 'overview.group.engineering', icon: FolderGit2,
+    sections: ['changes', 'checks', 'git', 'pr', 'checkpoints', 'outputs', 'mcp', 'loaded', 'memory', 'processes', 'performance', 'telemetry'] },
+] as const
+
+export const FOLDABLE_IDS = [...GROUPS.map(group => group.id), ...OVERVIEW_SECTIONS.filter(module => !module.required).map(module => module.id)]
 
 /** 列表里的说明：和分组一样是一张卡片 */
 const NOTE = 'rounded-2xl bg-ov-card px-3 py-2.5 text-meta text-fg-muted'
 
-export function OverviewPanel({ active }: { active: boolean }) {
+export function SessionOverview({
+  sessionId,
+  active,
+  progressSlot,
+  mod,
+  onDisclosure,
+}: {
+  sessionId: string
+  active: boolean
+  progressSlot?: (node: HTMLDivElement | null) => void
+  mod?: Mod
+  onDisclosure?: (expanded: Slot[]) => void
+}) {
   useI18n()
-  const tab = usePaneState(s => focusedTab(s.layout))
-  const sessionId = sessionTab(tab)
-  if (!sessionId)
-    return (
-      <div className="flex min-h-0 flex-1 p-3">
-        <PanelCard>
-          <EmptyState icon={LayoutDashboard} title={tr('connectors.noSession')} hint={tr('overview.noSessionHint')} />
-        </PanelCard>
-      </div>
-    )
-  // key：各分组里的状态（读到的服务、展开的行、要确认的压缩）都是这个会话的
-  return <SessionOverview key={sessionId} sessionId={sessionId} active={active} />
-}
-
-function SessionOverview({ sessionId, active }: { sessionId: string; active: boolean }) {
   const prefs = useOverviewPrefs()
   const { hidden } = prefs
   const ordered = orderedOverview(OVERVIEW_SECTIONS, prefs)
   const mcp = useOverviewMcp(sessionId, active)
   // 用的是当前窗格已经持有的快照（SessionView 的 useSession），不用再 retain；也不用整个 snapshot，它每来一个字都变
   const fresh = useEngineState(s => active && s.snapshots[sessionId]?.items.length === 0)
-  const shown = (id: string): boolean => !hidden.includes(id)
+  const shown = (id: string): boolean => mod ? mod.slots.includes(id as Slot) : !hidden.includes(id)
+  const density = mod?.density ?? prefs.density ?? 'standard'
   const render = ({ id, Component }: (typeof OVERVIEW_SECTIONS)[number]) => (
     <Component key={id} sessionId={sessionId} active={active} mcp={mcp} />
   )
   return (
-    <div data-overview data-inspector-density={prefs.density ?? 'standard'} className="flex min-h-0 flex-1 flex-col">
+    <div data-overview data-inspector-density={density} data-mod-layout={mod?.id} className="flex min-h-0 flex-1 flex-col">
       {active && <SessionHead sessionId={sessionId} fresh={fresh} />}
       <div
         data-overview-list
         className={cn(
           'flex min-h-0 flex-1 flex-col overflow-y-auto pb-4 [scrollbar-width:thin] [&>*]:shrink-0',
-          prefs.density === 'compact'
+          density === 'compact'
             ? 'gap-1 px-1.5 [&_[data-overview-head]]:min-h-7'
-            : prefs.density === 'wide'
+            : density === 'wide'
               ? 'gap-3 px-3.5 [&_[data-overview-head]]:min-h-9'
               : 'gap-2 px-2.5',
         )}
       >
         <AoskInspectorSource sessionId={sessionId} enabled={active && (shown('aosk') || shown('supervisor'))}>
-        {ordered.map(section => {
-          const { id } = section
-          return (
-            <Fragment key={id}>
-              {/* 隐藏了进度也留着这个位置：概况开着时卡片仍然停靠过来，只是看不见。卡片的底色和圆角在这，停靠的进度卡片自己不画框 */}
-              {id === 'progress' && (
-                <div
-                  ref={setOverviewSlot}
-                  data-overview-section="progress"
-                  className={shown(id) ? 'rounded-2xl bg-ov-card px-1.5 pt-1 pb-2.5 empty:hidden' : 'hidden'}
-                />
-              )}
-              {(section.required || shown(id)) && render(section)}
-            </Fragment>
-          )
-        })}
+          <div ref={shown('progress') ? progressSlot : undefined} data-overview-section="progress"
+            className={shown('progress') ? 'rounded-2xl bg-ov-card px-1.5 pt-1 pb-2.5 empty:hidden' : 'hidden'} />
+          <AttentionSection sessionId={sessionId} active={active} mcp={mcp} />
+          {mod ? <ModDisclosure.Provider value={{ expanded: mod.expanded, toggle(id) {
+            if (mod.slots.includes(id as Slot)) onDisclosure?.(toggle(mod.expanded, id as Slot))
+          } }}>
+            {mod.slots.map(id => {
+              if (id === 'requests') return active ? <RequestMonitor key={sessionId + ':requests'} sessionId={sessionId} /> : null
+              const native = OVERVIEW_SECTIONS.find(section => section.id === id)
+              return native ? render(native) : null
+            })}
+          </ModDisclosure.Provider> : GROUPS.map(group => {
+            const sections = ordered.filter(section => group.sections.some(id => id === section.id) && shown(section.id))
+            if (!sections.length) return null
+            return (
+              <Section key={group.id} id={group.id} title={tr(group.title)} icon={group.icon}>
+                <OverviewGroupContent.Provider value>{sections.map(render)}</OverviewGroupContent.Provider>
+              </Section>
+            )
+          })}
         </AoskInspectorSource>
         {fresh && <div className={NOTE}>{tr('overview.fresh')}</div>}
-        {OVERVIEW_SECTIONS.every(s => s.required || hidden.includes(s.id)) && (
+        {(!mod ? OVERVIEW_SECTIONS.every(s => s.required || hidden.includes(s.id)) : !mod.slots.length) && (
           <div className={NOTE}>{tr('overview.allHidden')}</div>
         )}
       </div>

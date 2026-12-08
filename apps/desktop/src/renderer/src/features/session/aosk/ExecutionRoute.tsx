@@ -1,9 +1,12 @@
 import { useState } from 'react'
 import { useEngineCatalog } from '@/features/engine/catalog'
 import type { ComposerController } from '@/features/engine'
+import { usePlatform } from '@/features/account/platform'
+import { providersFor, useProviders } from '@/features/account/providers'
+import { Select } from '@/ui'
 import type { SessionSnapshot } from '@pixelsky/protocol'
 import type { ExecutionRoute, Task, Preference, Command } from '../../../../../shared/aosk'
-import { allowedEfforts, recommendExecution } from '../../../../../shared/aosk/execution'
+import { allowedEfforts, recommendExecution, type StageModel } from '../../../../../shared/aosk/execution'
 import { tr } from '@/i18n/core'
 
 export function useExecutionRoute(
@@ -14,7 +17,15 @@ export function useExecutionRoute(
 ) {
   const [draft, setDraft] = useState<'auto' | ExecutionRoute | null>('auto')
   const catalog = useEngineCatalog(live.engine?.id ?? 'codex', enabled && live.source === 'self' && !!live.engine)
-  const models = live.source === 'self' ? (catalog?.models ?? []) : []
+  const engine = live.engine?.id ?? 'codex'
+  const platform = usePlatform(engine)
+  const { providers } = useProviders()
+  const group = live.source === 'platform' ? platform.groups.find(g => g.id === live.groupId) : undefined
+  const provider = live.source === 'custom'
+    ? providersFor(providers, engine).find(p => p.id === live.providerId && p.keyHint)
+    : undefined
+  const models: StageModel[] = live.source === 'self' ? (catalog?.models ?? [])
+    : (provider?.models.map(m => m.id) ?? group?.models ?? []).map(id => ({ id, efforts: [] }))
   const channel =
     live.source === 'self'
       ? 'self'
@@ -61,6 +72,10 @@ export function ExecutionRouteEditor({
   const model = active ? active.model : (c.binding?.model ?? null)
   const options = [...new Set([...(c.binding?.model ? [c.binding.model] : []), ...c.models.map(m => m.id)])]
   const levels = allowedEfforts(model, c.binding?.model ?? null, c.models, c.flags)
+  const modelChoices = [
+    ...(c.binding?.model === null ? [{ value: '', label: tr('aoskRoute.defaultModel') }] : []),
+    ...options.map(id => ({ value: id, label: c.models.find(m => m.id === id)?.label ?? id })),
+  ]
   const set = (route: ExecutionRoute | null) => {
     if (editing && stage)
       onCommand({ type: 'editPlan', revision: task.revision, edit: { op: 'execution', stageId: stage.id, route } })
@@ -78,7 +93,7 @@ export function ExecutionRouteEditor({
       <summary className="cursor-pointer">{tr('aoskExec.title')}</summary>
       <div className="mt-2 space-y-2">
         <p>
-          {tr('aoskExec.recommended')} · {describe(c.recommended)}
+          {tr('aoskExec.recommended')} · {c.recommended ? describe(c.recommended) : tr('aoskExec.follow')}
         </p>
         {editing && !!pending.length && (
           <label>
@@ -106,36 +121,27 @@ export function ExecutionRouteEditor({
                 {tr('aoskRoute.unavailable')}
               </p>
             )}
-            <div className="flex flex-wrap items-center gap-2">
-              <label>
-                {tr('aoskRoute.model')}{' '}
-                <select
-                  className={field}
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div className="min-w-0 space-y-1">
+                <div>{tr('aoskRoute.model')}</div>
+                <Select
+                  fitContent
+                  label={tr('aoskRoute.model')}
                   value={model ?? ''}
-                  onChange={e => set({ ...c.binding!, model: e.target.value || null, effort: null })}
-                >
-                  {c.binding.model === null && <option value="">{tr('aoskRoute.defaultModel')}</option>}
-                  {options.map(m => (
-                    <option key={m}>{m}</option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                {tr('aoskExec.effort')}{' '}
-                <select
-                  className={field}
+                  options={modelChoices}
+                  onChange={value => set({ ...c.binding!, model: value || null, effort: null })}
+                />
+                {!c.models.length && <p className="text-fg-muted">{tr('aoskExec.catalogUnavailable')}</p>}
+              </div>
+              <div className="min-w-0 space-y-1">
+                <div>{tr('aoskExec.effort')}</div>
+                <Select
+                  label={tr('aoskExec.effort')}
                   value={active?.effort ?? ''}
-                  onChange={e => {
-                    const effort = levels.find(level => level === e.target.value) ?? null
-                    set({ ...c.binding!, model, effort })
-                  }}
-                >
-                  <option value="">{tr('aoskExec.defaultEffort')}</option>
-                  {levels.map(e => (
-                    <option key={e}>{e}</option>
-                  ))}
-                </select>
-              </label>
+                  options={[{ value: '', label: tr('aoskExec.defaultEffort') }, ...levels.map(e => ({ value: e, label: e }))]}
+                  onChange={value => set({ ...c.binding!, model, effort: levels.find(level => level === value) ?? null })}
+                />
+              </div>
             </div>
             <div className="flex gap-2">
               <button

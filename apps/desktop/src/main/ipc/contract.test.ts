@@ -61,7 +61,11 @@ function registeredChannels(): { handle: string[]; on: string[] } {
     // ipc/guard.ts 是唯一直接用 ipcMain 的文件；其他文件一律通过 `ipc.handle / ipc.on` 注册
     if (file.endsWith('ipc/guard.ts')) continue
     expect(text, `${file}: register through ipc/guard, not ipcMain`).not.toMatch(/\bipcMain\b/)
+    const namedHandle = /import\s*\{\s*handle\s*\}\s*from\s*'[^']*\/ipc\/guard'/.test(text)
+      ? names(text, /(?<![\w.])handle\(\s*'([^']+)'\s*,/g)
+      : []
     const sites = names(text, /\bipc\.(?:handle|on)\(/g, 0).length
+    for (const channel of namedHandle) handle.add(channel)
     const direct = [...text.matchAll(/\bipc\.(handle|on)\(\s*'([^']+)'\s*,/g)]
     const prefixed = [...text.matchAll(/\bipc\.handle\(\s*`(\w+:)\$\{(\w+)\}`(?: as ipc\.InvokeChannel)?\s*,/g)]
     const wrapped = names(text, /\bipc\.handle\(\s*(\w+)\s*,/g)
@@ -136,7 +140,7 @@ function remoteMethods(): string[] {
 describe('IPC contract shape', () => {
   it('lists every channel of the app', () => {
     expect(Object.keys(contract).length).toBeGreaterThanOrEqual(179)
-    expect(Object.keys(contract).every(channel => /^\w+:\w+$/.test(channel))).toBe(true)
+    expect(Object.keys(contract).every(channel => /^\w+(?:-\w+)*:\w+(?:-\w+)*$/.test(channel))).toBe(true)
   })
   it('keeps the fields consistent', () => {
     for (const [channel, spec] of Object.entries(contract)) {

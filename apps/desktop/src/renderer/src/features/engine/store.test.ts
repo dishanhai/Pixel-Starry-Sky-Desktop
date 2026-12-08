@@ -72,6 +72,46 @@ describe('engine store 增量合并通知', () => {
     unsub()
   })
 
+  it('text/output deltas reuse the transcript indexes; replacement, reset, and rewind invalidate them', async () => {
+    const { store } = await setup()
+    const { transcriptIndex } = await import('@/features/session/live/transcriptIndex')
+    const index = () => transcriptIndex(store.getEngineState().snapshots[ID].items)
+    const user = { id: 'u', kind: 'user', createdAt: 10, text: '' }
+    const change = { id: 'f', kind: 'file_change', status: 'running', changes: [] }
+    const cmd = { id: 'c', kind: 'command', output: '', status: 'running' }
+    const stats = { id: 's', kind: 'turn_stats', usage: { durationMs: 4 } }
+    onEvent(ev(1, { type: 'items_reset', items: [user, change, stats, cmd, item] }))
+    const original = index()
+    expect(original.starts).toEqual([0])
+    expect(original.ends.get('s')).toBe(14)
+    expect(original.revisions.has('u')).toBe(false)
+    onEvent(ev(2, { type: 'item_delta', itemId: item.id, field: 'text', delta: 'x' }))
+    onEvent(ev(3, { type: 'item_delta', itemId: cmd.id, field: 'output', delta: 'y' }))
+    expect(index()).toBe(original)
+    onEvent(ev(4, { type: 'item_completed', item: { ...change, status: 'completed' } }))
+    expect(index().revisions.get('u')).toBe('f')
+    onEvent(ev(5, { type: 'items_reset', items: [{ ...user, createdAt: 50 }, change, stats, cmd, item] }))
+    expect(index().ends.get('s')).toBe(54)
+    expect(index().revisions.has('u')).toBe(false)
+    onEvent(ev(6, { type: 'items_truncated', fromItemId: 's' }))
+    expect(index().ends.size).toBe(0)
+  })
+
+  it('a repeated archive broadcast preserves unread state; newly archived or removed IDs are cleared', async () => {
+    const { store } = await setup()
+    const list = (archived: string[], ids = ['a', 'b', 'c']) => onEvent({
+      kind: 'sessions',
+      sessions: ids.map(id => ({ record: { id, archivedAt: archived.includes(id) ? 1 : null }, state: 'idle' })),
+    } as HostEvent)
+    list(['a'])
+    for (const id of ['a', 'b', 'c']) store.markSessionUnread(id, true)
+    list(['a', 'b'], ['a', 'b'])
+    expect(store.getEngineState().unread).toEqual({ a: true })
+    list([])
+    list(['a'])
+    expect(store.getEngineState().unread).toEqual({})
+  })
+
   it('rAF 不触发时定时器兜底', async () => {
     const { store } = await setup()
     const notified = vi.fn()
