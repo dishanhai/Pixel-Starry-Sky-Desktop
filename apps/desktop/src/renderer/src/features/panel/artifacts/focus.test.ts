@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('../workspaceStore', () => ({ openRightTab: vi.fn() }))
 import type { ArtifactFile, ArtifactTurn } from '@pixelsky/protocol'
 import { FOCUS_MS, findFocusFile, findFocusTurn, freshFocus, turnKey } from './focus'
 
