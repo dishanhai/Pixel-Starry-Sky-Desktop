@@ -13,6 +13,7 @@ import { InlineCode, MarkdownLink, PathLinksContext, citationLink, keepLocalPath
 import { MarkdownImage } from './MarkdownImage'
 import { Callout, isAlertKind, remarkAlerts } from './alerts'
 import { hasMath, normalizeMath, useMathPlugins, type PluggableList } from './math'
+import { ResponseImage, remarkResponseSvg, responseImageUrl } from './ResponseImage'
 import { SvgBlock } from './SvgBlock'
 import { MermaidBlock, StreamingContext } from './MermaidBlock'
 import { createStreamSplitter, type StreamBlocks } from './streamBlocks'
@@ -80,6 +81,8 @@ const components: Components = {
         <MermaidBlock code={code} />
       ) : lang === 'svg' && line === undefined ? (
         <SvgBlock code={code} />
+      ) : lang === 'png' && line === undefined ? (
+        <ResponseImage input={code} pngBlock />
       ) : (
         <ChatCodeBlock code={code} lang={lang} />
       )
@@ -88,7 +91,7 @@ const components: Components = {
 }
 
 /** 正文 Markdown：14px / 1.7；行内代码偏暖色（参考 Mirasim / Claude）；代码块见 CodeBlock；表格圆角外框、只留横线。只用设计变量 */
-const PROSE = [
+export const MARKDOWN_PROSE = [
   'text-prose text-fg-body break-words',
   '[&>*:first-child]:mt-0 [&>*:last-child]:mb-0',
   '[&_p]:my-2.5',
@@ -176,7 +179,8 @@ function ChatCodeBlock({ code, lang }: { code: string; lang: string | null }) {
 }
 
 /** 流式时不带公式和路径链接，插件固定不变 */
-const STREAM_REMARK_PLUGINS: PluggableList = [remarkAlerts, remarkGfm, remarkCjkStrong, remarkBreaks]
+const imageUrl = (url: string, key: string) => responseImageUrl(url, key, keepLocalPaths)
+const STREAM_REMARK_PLUGINS: PluggableList = [remarkResponseSvg, remarkAlerts, remarkGfm, remarkCjkStrong, remarkBreaks]
 
 /**
  * 流式时一块（空行之间的一段）超过这个长度就不解析 Markdown，按纯文字显示。
@@ -189,7 +193,7 @@ const STREAM_MARKDOWN_LIMIT = 8000
 const StreamChunk = memo(function StreamChunk({ text }: { text: string }) {
   if (text.length > STREAM_MARKDOWN_LIMIT) return <p className="whitespace-pre-wrap">{text}</p>
   return (
-    <ReactMarkdown remarkPlugins={STREAM_REMARK_PLUGINS} components={components} urlTransform={keepLocalPaths}>
+    <ReactMarkdown remarkPlugins={STREAM_REMARK_PLUGINS} components={components} urlTransform={imageUrl}>
       {text}
     </ReactMarkdown>
   )
@@ -277,7 +281,13 @@ export const Markdown = memo(function Markdown({
   const source = useMemo(() => (math ? normalizeMath(text) : text), [math, text])
   // 提示块要在 remark-breaks 之前认出标记；remark-breaks：单个换行也换行（一行一个的列表、数字不会挤成一段）
   const remarkPlugins = useMemo<PluggableList>(
-    () => [remarkAlerts, remarkGfm, remarkCjkStrong, ...(math?.remark ?? []), ...(document ? [] : [remarkBreaks])],
+    () => [
+      remarkAlerts,
+      remarkGfm,
+      remarkCjkStrong,
+      ...(math?.remark ?? []),
+      ...(document ? [] : [remarkResponseSvg, remarkBreaks]),
+    ],
     [math, document],
   )
   const rehypePlugins = useMemo<PluggableList | undefined>(
@@ -286,7 +296,7 @@ export const Markdown = memo(function Markdown({
   )
   const box = useRef<HTMLDivElement>(null)
   return (
-    <div ref={box} className={cn(PROSE, className)}>
+    <div ref={box} className={cn(MARKDOWN_PROSE, className)}>
       {streaming ? (
         <StreamingBody text={text} box={box} />
       ) : (
@@ -294,7 +304,7 @@ export const Markdown = memo(function Markdown({
           remarkPlugins={remarkPlugins}
           rehypePlugins={rehypePlugins}
           components={components}
-          urlTransform={keepLocalPaths}
+          urlTransform={document ? keepLocalPaths : imageUrl}
         >
           {source}
         </ReactMarkdown>

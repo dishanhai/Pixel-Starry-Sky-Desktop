@@ -266,6 +266,7 @@ const demoLocal = (): EngineLocalConfig => ({
 
 /** 演示模式下本机引擎的配置（设置 › 本机引擎 › 详情；只改内存） */
 export const demoEngineConfig: EngineConfig = {
+  opencode: demoLocal(),
   dot: demoLocal(),
   claude: demoLocal(),
   codex: demoLocal(),

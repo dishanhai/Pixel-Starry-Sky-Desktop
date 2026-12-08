@@ -3,6 +3,7 @@ import {
   EMPTY_PANE,
   activateInPane,
   closeInGroup,
+  codeTabsToClose,
   cycleInGroup,
   focusGroup,
   lruToRelease,
@@ -198,5 +199,22 @@ describe('reopenedView', () => {
   })
   it('没记过就还是没有', () => {
     expect(reopenedView(undefined)).toBeUndefined()
+  })
+})
+
+describe('Code context-menu close targets', () => {
+  const tabs = ['active', 'clicked', 'unsaved', 'last']
+  const dirty = (id: string) => id === 'unsaved'
+
+  it('computes right and other tabs from the clicked tab, not the current one', () => {
+    expect(codeTabsToClose(tabs, 'clicked', 'right', dirty)).toEqual(['unsaved', 'last'])
+    expect(codeTabsToClose(tabs, 'clicked', 'others', dirty)).toEqual(['active', 'unsaved', 'last'])
+    expect(codeTabsToClose(tabs, 'last', 'right', dirty)).toEqual([])
+  })
+
+  it('leaves dirty tabs out of close saved and ignores a stale target', () => {
+    expect(codeTabsToClose(tabs, 'clicked', 'saved', dirty)).toEqual(['active', 'clicked', 'last'])
+    expect(codeTabsToClose(tabs, 'clicked', 'all', dirty)).toEqual(tabs)
+    expect(codeTabsToClose(tabs, 'missing', 'all', dirty)).toEqual([])
   })
 })

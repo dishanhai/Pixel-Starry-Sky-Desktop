@@ -483,6 +483,8 @@ export interface ComposerController {
     clientMessageId?: string,
     attachments?: ImageAttachment[],
     files?: FileAttachment[],
+    /** Welcome screen only. The caller persists the goal and dispatches the first message through its scheduler. */
+    startOrchestration?: (sessionId: string) => Promise<void>,
   ): Promise<void>
   /**
    * 新任务打开在终端（docs/ui/onboarding-guide.md §3）：不发消息，按当前项目、引擎、来源建会话后切到终端。
@@ -1193,7 +1195,8 @@ export function useComposerController(
       onOpenSession?.(created.id)
       return true
     },
-    submit: async (text, clientMessageId = crypto.randomUUID(), attachments = [], files = []) => {
+    submit: async (text, clientMessageId = crypto.randomUUID(), attachments = [], files = [], startOrchestration) => {
+      if (startOrchestration && record) throw Error(tr('aosk.stale'))
       const input = { text, clientMessageId, attachments, ...(files.length ? { files } : {}) }
       // 「独立副本」开着（docs/ui/desktop-parity.md §3.2）：在第一个 await 之前定好要不要；Git 状态到建副本时再看
       const copyTarget =
@@ -1237,6 +1240,7 @@ export function useComposerController(
       const workspace = draftKey ? draftWorkspace(draftKey) : null
       const projectId = workspace?.projectId ?? getEngineState().currentProjectId ?? (await addProject())
       if (!projectId) throw new Error(tr('engine.hooks.chooseProjectFolderFirst'))
+      if (startOrchestration && machineOf(projectId) !== 'local') throw Error(tr('aosk.remote'))
       // 建副本：只在点发送时选的就是这个项目时（期间换了项目就照常开）。Git 状态还没读到（刚换过来的项目、
       // 5 分钟没人看丢了缓存）先读一次；读不到就报错，不悄悄开在项目目录里。不是仓库、子文件夹项目照常开（开关本来就不显示）
       let copy: Awaited<ReturnType<typeof createIsolatedCopy>> | null = null
@@ -1283,8 +1287,15 @@ export function useComposerController(
       // 检查开不了不拦这条消息：说一声，会话照常开始
       if (draftAutoCheck) await enableSessionChecks(created.id).catch(updateFailed)
       try {
-        await b.send(created.id, input)
+        if (startOrchestration) await startOrchestration(created.id)
+        else await b.send(created.id, input)
       } catch (err) {
+        // An ambiguous transport error may arrive after the scheduler persisted its intent.
+        // Open the session so its evidence and any external side effects remain recoverable.
+        if (startOrchestration) {
+          onOpenSession?.(created.id)
+          throw err
+        }
         await b.deleteSession(created.id).catch(() => undefined)
         await dropCopy()
         throw err

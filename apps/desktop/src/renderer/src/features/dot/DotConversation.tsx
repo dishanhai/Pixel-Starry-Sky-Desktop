@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import type { SessionSnapshot, WorkflowRun } from '@pixelsky/protocol'
+import { DOT_TEXT_LIMIT } from '@pixelsky/protocol'
 import type { DotChatMessage, DotOverview, DotReadReceipt } from '@pixelsky/engine'
 import type { DotEntry, DotLocalFile } from '../../../../shared/types/dot-chat'
 import { CopyButton, IconButton, Spinner, useToast } from '@/ui'
@@ -121,6 +122,7 @@ export function DotConversation({
   const alive = useRef(true)
   const draftKey = `pixelsky.dot.draft.${entryKey}`
   const [text, setText] = useState(() => readDraft(draftKey))
+  const tooLong = text.length > DOT_TEXT_LIMIT
   const { scroller, messages, showJump, trackScroll, beforePrepend, jumpToBottom } = useDotScroll(
     roomKey,
     active && !computer,
@@ -130,15 +132,13 @@ export function DotConversation({
     () =>
       dotTranscript(
         history,
-        snapshot?.items ?? [],
+        (snapshot?.items ?? []).filter(item => item.kind !== 'user' || !snapshot?.queue.some(queued =>
+          (queued.messageUuid === item.id || queued.id === item.id) && !queued.delivered,
+        )),
         localSends.filter(
           item =>
             !snapshot?.queue.some(
-              queued =>
-                queued.id === item.id &&
-                (queued.status === 'queued' ||
-                  queued.status === 'uncertain' ||
-                  (queued.status === 'delivering' && queued.mode === 'guidance')),
+              queued => queued.id === item.id && !queued.delivered,
             ),
         ),
       ),
@@ -429,7 +429,7 @@ export function DotConversation({
     void readOverview()
   }
   // Dot 正在回复时也能发，消息排队、忙完自动发出（docs/ui/dot-optimize.md §9）
-  const { busy, replying, uncertain, queued } = dotComposerState(snapshot, { sending, resolving })
+  const { busy, replying, uncertain, queued, failed, pending } = dotComposerState(snapshot, { sending, resolving })
   const waitingSince = snapshot?.flags.dotReplyWaitingSince
   const [elapsedSince, setElapsedSince] = useState<number | undefined>(undefined)
   useEffect(() => {
@@ -468,11 +468,11 @@ export function DotConversation({
       .catch(e => setError(dotError(e)))
   }
   const send = async (): Promise<void> => {
-    if (!snapshot || (!text.trim() && !files.length) || busy) return
+    if (!snapshot || (!text.trim() && !files.length) || busy || picking || tooLong) return
     setSending(true)
     setError('')
-    const id = files.length ? crypto.randomUUID() : undefined
-    if (id) {
+    const id = crypto.randomUUID()
+    if (files.length) {
       const local: DotLocalSend = {
         id,
         text,
@@ -497,7 +497,7 @@ export function DotConversation({
       const sentIds = new Set(files.map(file => file.id))
       setFiles(current => current.filter(file => !sentIds.has(file.id)))
     } catch (e) {
-      if (id) setLocalSends(current => current.filter(item => item.id !== id))
+      setLocalSends(current => current.filter(item => item.id !== id))
       setError(dotError(e))
     } finally {
       setSending(false)
@@ -585,15 +585,15 @@ export function DotConversation({
     try {
       const chosen = await window.pixelsky!.dotChat.pickFiles(entryKey)
       if (!alive.current) return
-      const accepted = chosen.slice(0, 10 - files.length)
+      if (files.length + chosen.length > 10) throw new Error('Dot supports at most 10 attachments per message')
       const made: Record<string, string> = {}
-      for (const file of accepted) {
+      for (const file of chosen) {
         if (!file.previewPng) continue
         const data = Uint8Array.from(atob(file.previewPng), char => char.charCodeAt(0))
         made[file.id] = URL.createObjectURL(new Blob([data], { type: 'image/png' }))
       }
       addThumbs(made)
-      setFiles(previous => [...previous, ...accepted.map(({ id, name, bytes }) => ({ id, name, bytes }))].slice(0, 10))
+      setFiles(previous => [...previous, ...chosen.map(({ id, name, bytes }) => ({ id, name, bytes }))])
     } catch (e) {
       setError(dotError(e))
     } finally {
@@ -843,7 +843,8 @@ export function DotConversation({
                         {clock}
                       </time>
                     ) : null}
-                    {row.role === 'assistant' && row.text && (
+                    {row.undelivered && <p className="dot-time text-warn">{tr('dot.queue.notDelivered')}</p>}
+                    {(row.role === 'assistant' || row.undelivered) && row.text && (
                       <div className="dot-message-actions flex text-fg-faint">
                         <CopyButton text={row.text} iconOnly />
                       </div>
@@ -853,7 +854,13 @@ export function DotConversation({
                 ]
               })}
               {tasks.rest.map(taskCard)}
-              {replying && (
+              {(sending || pending.length > 0) && waitingSince === undefined && (
+                <div role="status" className="dot-typing">
+                  <Spinner />
+                  <span>{tr('dot.queue.confirming')}</span>
+                </div>
+              )}
+              {replying && (!(sending || pending.length > 0) || waitingSince !== undefined) && (
                 <div role="status" className="dot-typing">
                   <DotAvatar name={name} url={entry?.avatarUrl} size={20} />
                   <span>{tr(replyDisplay === 'unanswered' ? 'dot.unanswered' : 'dot.replying', { name })}</span>
@@ -956,6 +963,8 @@ export function DotConversation({
                 <DotDeliveryNotice
                   key={item.id}
                   text={item.text}
+                  files={item.files?.map(file => file.name)}
+                  error={item.error ? dotError(item.error) : undefined}
                   web={web}
                   busy={resolving}
                   onResolve={() => {
@@ -968,6 +977,25 @@ export function DotConversation({
                   }}
                 />
               ))}
+              {failed.map(item => (
+                <div key={item.id} role="alert" className="dot-note mb-2 flex-wrap" data-level="error">
+                  <TriangleAlert size={14} className="dot-note-icon" />
+                  <div className="min-w-0 flex-1 basis-64">
+                    <p>{tr('dot.queue.failed')}</p>
+                    {item.error && <p className="text-fg-muted">{dotError(item.error)}</p>}
+                    {item.text && <p className="max-h-24 overflow-auto whitespace-pre-wrap break-words text-fg-muted">{item.text}</p>}
+                  </div>
+                  {item.text && <CopyButton text={item.text} />}
+                  <button
+                    type="button"
+                    className="dot-small-button"
+                    onClick={() => queueAction(() => window.pixelsky!.engine.dismissQueued(snapshot!.record.id, item.id))}
+                  >
+                    {tr('dot.dismissFailed')}
+                  </button>
+                </div>
+              ))}
+              {tooLong && <p role="alert" className="dot-note mb-2" data-level="error">{tr('dot.textTooLong')}</p>}
               <div className={`${CARD_STYLE} dot-composer`}>
                 {!!files.length && (
                   <div className="dot-pending-files" aria-label={tr('dot.pendingFiles')}>
@@ -1048,7 +1076,6 @@ export function DotConversation({
                     aria-label={tr('dot.message')}
                     placeholder={tr('dot.placeholderName', { name })}
                     value={text}
-                    maxLength={100000}
                     onChange={e => setText(e.target.value)}
                     onKeyDown={e => {
                       if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -1063,7 +1090,7 @@ export function DotConversation({
                     className="dot-send"
                     aria-label={tr('dot.send')}
                     title={tr('dot.send')}
-                    disabled={busy || picking || (!text.trim() && !files.length)}
+                    disabled={busy || picking || tooLong || (!text.trim() && !files.length)}
                   >
                     <ArrowUp size={18} />
                   </button>

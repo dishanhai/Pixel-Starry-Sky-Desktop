@@ -6,6 +6,7 @@ import { DotProfilePanel } from './DotProfilePanel'
 import { dotPresence, presenceTone, statusTone } from './status'
 import { dotFileKind } from './DotFile'
 import { DotKeyContext } from './context'
+vi.mock('@/features/model-channels/accountsStore', () => ({ useAccounts: () => null, useAccountsQuota: () => [], loadAccountsQuota: vi.fn() }))
 const entry = {
   key: 'key',
   account: 'default',

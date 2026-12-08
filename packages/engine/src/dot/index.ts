@@ -141,6 +141,11 @@ export class DotAdapter implements EngineAdapter {
     return client.readReceipt(dot, signal)
   }
 
+  async fileInfo(account: string, target: { id: string; threadId: string }, fileId: string, signal?: AbortSignal) {
+    const { client, dot } = await this.reader(account, target, signal)
+    return client.fileInfo(dot, fileId, signal)
+  }
+
   async download(account: string, target: { id: string; threadId: string }, fileId: string, signal?: AbortSignal) {
     const { client, dot } = await this.reader(account, target, signal)
     return client.download(dot, fileId, signal)

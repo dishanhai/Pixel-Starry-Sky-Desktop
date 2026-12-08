@@ -18,6 +18,7 @@ export function QuotaTrigger({
   preview = false,
   onClick,
   buttonRef,
+  metrics = [],
 }: {
   view: QuotaButtonView
   style?: QuotaButtonStyle
@@ -26,6 +27,7 @@ export function QuotaTrigger({
   preview?: boolean
   onClick?: () => void
   buttonRef?: Ref<HTMLButtonElement>
+  metrics?: readonly string[]
 }) {
   useI18n()
   const text = style === 'full' && view.state === 'ok' && (view.short || view.value)
@@ -36,10 +38,10 @@ export function QuotaTrigger({
       data-quota-trigger
       aria-haspopup="dialog"
       aria-expanded={open}
-      aria-label={view.label}
+      aria-label={[view.label, ...metrics].join(' · ')}
       aria-hidden={preview || undefined}
       tabIndex={preview ? -1 : undefined}
-      title={view.title}
+      title={[view.title, ...metrics].join('\n')}
       onClick={onClick}
       className={cn(
         'press no-drag inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-meta hover:bg-hover',
@@ -49,10 +51,16 @@ export function QuotaTrigger({
       )}
     >
       <QuotaMeter bars={view.bars} />
-      {text && (
+      {(text || (style === 'full' && metrics.length > 0)) && (
         <span data-quota-label className="inline-flex items-center gap-1 whitespace-nowrap tabular-nums">
           {view.short && <span className={view.level === 'normal' ? 'text-fg-faint' : undefined}>{view.short}</span>}
-          {view.value && <span>{view.value}</span>}
+          {text && view.value && <span>{view.value}</span>}
+          {metrics.map((metric, i) => (
+            <span key={i}>
+              {(i > 0 || text) && <span aria-hidden>· </span>}
+              {metric}
+            </span>
+          ))}
         </span>
       )}
     </button>

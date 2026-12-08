@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react'
 import { Check } from 'lucide-react'
-import { getModelPosition, type ModelDetailChannel } from '@pixelsky/protocol'
+import { getModelPosition, type ModelDetailChannel, type ModelEvidence, type ModelIq } from '@pixelsky/protocol'
 import { cn } from '@/ui'
 import { tr } from '@/i18n/core'
+import { actualMoney, formatShortCost, formatTokens } from '@/features/usage/format'
+import type { modelMenuStats } from './modelMenuStats'
 import { MENU_ROW, highlightParts } from '@/features/model-channels/menuModel'
 import { compactMenuPrice, type MenuModelPrice } from '@/features/model-channels/modelRoleGuide'
 
@@ -36,7 +38,11 @@ export function ModelRow({
   descMono,
   guide,
   position,
+  iq,
+  evidence,
+  referenceOnly,
   price,
+  stats,
   customEdited,
   badge,
   meta,
@@ -58,7 +64,11 @@ export function ModelRow({
   descMono?: boolean
   guide?: { main: string; evaluator: string }
   position?: string
+  iq?: ModelIq
+  evidence?: ModelEvidence
+  referenceOnly?: boolean
   price?: MenuModelPrice
+  stats?: ReturnType<typeof modelMenuStats>
   customEdited?: boolean
   /** 名字后面的小标（已选的 1M 上下文模型写「1M」） */
   badge?: string
@@ -75,6 +85,18 @@ export function ModelRow({
   onPick?: () => void
   onHover?: () => void
 }) {
+  const referenceNotice = referenceOnly && tr('modelChannels.menu.relayBenchmarkHint')
+  const benchmark = [
+    evidence?.arc2Xhigh !== undefined &&
+      tr('modelChannels.menu.arcBenchmark', { score: evidence.arc2Xhigh, weight: iq?.arcWeight ?? 0 }),
+    evidence?.terminal41 &&
+      tr('modelChannels.menu.terminalBenchmark', {
+        score: evidence.terminal41.score,
+        effort: evidence.terminal41.effort,
+      }),
+  ]
+    .filter(Boolean)
+    .join(' ')
   const isFlagship = getModelPosition(modelId ?? title) === 'flagship'
   const compactPrice = channel ? compactMenuPrice(channel, price) : undefined
   const fullPriceLine = price
@@ -84,8 +106,36 @@ export function ModelRow({
         output: String(price.price.output),
       })} · ${tr(`modelChannels.menu.priceBasis.${price.basis}`)}`
     : undefined
+  const statLines = !stats
+    ? []
+    : [
+        stats.context !== null &&
+          tr(stats.configured ? 'modelChannels.menu.contextConfigured' : 'modelChannels.menu.context', {
+            amount: formatTokens(stats.context),
+          }),
+        stats.cache !== null && tr('modelChannels.menu.personalCache', { amount: (100 * stats.cache).toFixed(1) }),
+        stats.row && stats.row.costKnown > 0
+          ? tr(
+              stats.row.costActual === stats.row.costKnown
+                ? 'modelChannels.menu.personalActual'
+                : 'modelChannels.menu.personalCost',
+              {
+                amount: formatShortCost(stats.row),
+              },
+            )
+          : stats.apiUsd !== null
+            ? tr('modelChannels.menu.personalApi', { amount: actualMoney(stats.apiUsd) })
+            : stats.historyReady &&
+              tr(stats.row ? 'modelChannels.menu.personalNoPrice' : 'modelChannels.menu.personalNoHistory'),
+      ].filter(Boolean)
   const hoverTitle =
-    [off ? offTitle : undefined, modelId && modelId !== title ? modelId : undefined, guide?.main, fullPriceLine]
+    [
+      off ? offTitle : undefined,
+      modelId && modelId !== title ? modelId : undefined,
+      guide?.main,
+      fullPriceLine,
+      ...statLines,
+    ]
       .filter(Boolean)
       .join('\n') || undefined
 
@@ -146,6 +196,38 @@ export function ModelRow({
                 {badge}
               </span>
             )}
+            {iq && (
+              <span
+                data-model-iq
+                title={[
+                  tr('modelChannels.menu.iqHint', {
+                    score: iq.score,
+                    effort: iq.effort,
+                    n: iq.cohortSize,
+                    radar: iq.radarScore,
+                    analysis: iq.analysisScore,
+                    radarWeight: iq.radarWeight,
+                    analysisWeight: iq.analysisWeight,
+                    disagreement: iq.disagreement,
+                  }),
+                  benchmark,
+                  referenceNotice,
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+                className="shrink-0 rounded bg-subtle px-1 text-label font-medium text-fg-secondary tabular-nums"
+              >
+                {referenceOnly ? tr('modelChannels.menu.iqReference', { score: iq.score }) : `IQ ${iq.score}`}
+              </span>
+            )}
+            {!iq && benchmark && (
+              <span
+                title={[benchmark, referenceNotice].filter(Boolean).join(' ')}
+                className="shrink-0 rounded bg-subtle px-1 text-label text-fg-muted"
+              >
+                {tr('modelChannels.menu.benchmark')}
+              </span>
+            )}
             {desc && (
               <span className={cn('min-w-0 flex-1 truncate text-label text-fg-faint', descMono && 'font-mono')}>
                 <Mark text={desc} query={query} />
@@ -155,6 +237,13 @@ export function ModelRow({
           {guide?.main && (
             <span data-model-guide className="block min-w-0 truncate text-label text-fg-muted">
               <Mark text={guide.main} query={query} />
+            </span>
+          )}
+          {!!statLines.length && (
+            <span data-model-personal-stats className="flex flex-wrap gap-x-2 text-label text-fg-muted tabular-nums">
+              {statLines.map(line => (
+                <span key={String(line)}>{line}</span>
+              ))}
             </span>
           )}
         </span>

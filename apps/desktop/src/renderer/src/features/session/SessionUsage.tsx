@@ -8,7 +8,7 @@ import { useI18n } from '@/i18n/I18nProvider'
 import { tr } from '../../i18n/core'
 import { Popover, cn } from '@/ui'
 import { isLive, useSession } from '@/features/engine'
-import { useSessionUsage } from '@/features/panel/overview/UsageSection'
+import { useLiveTurnUsage, useSessionUsage } from '@/features/panel/overview/UsageSection'
 import { modelUsage, type SessionUsage } from '@/features/panel/overview/overviewModel'
 import { useSettings } from '@/features/settings/SettingsProvider'
 import { formatTokens } from '@/features/usage/format'
@@ -16,6 +16,7 @@ import { TokenMix } from '@/features/usage/TokenMix'
 import { TOKEN_KINDS, tokenMixText, type TokenCounts } from '@/features/usage/tokenKinds'
 import { shortModel } from './live/agentTrace'
 import { replyStatParts } from './turnStatsData'
+import { LiveTurnUsage, quickStatusParts } from './quota/QuickStatusDetail'
 
 /** 小柱图最多画最近这么多轮 */
 const SPARK_TURNS = 12
@@ -80,6 +81,7 @@ function SessionUsageBody({
   // 侧栏里没打开过的会话还没有快照：这里打开，关掉弹层后照常释放
   const snapshot = useSession(sessionId)
   const usage = useSessionUsage(sessionId)
+  const live = useLiveTurnUsage(sessionId)
   return (
     // 弹层挂在侧栏那一行里：右键别冒到行上又弹出会话菜单
     <div data-session-usage onContextMenu={e => e.stopPropagation()}>
@@ -95,13 +97,21 @@ function SessionUsageBody({
           <X size={14} />
         </button>
       </div>
+      {live !== undefined && (
+        <div className="px-4 py-2">
+          <LiveTurnUsage usage={live} />
+        </div>
+      )}
+      {usage && live !== undefined && (
+        <p className="px-4 pt-1 text-label text-fg-muted">{tr('session.usage.settled')}</p>
+      )}
       {usage ? (
         <UsageDetail usage={usage} title={title} />
-      ) : (
+      ) : live === undefined ? (
         <p className="px-4 pt-2 pb-3 text-fg-faint">
           {tr(isLive && !snapshot ? 'session.usage.loading' : 'session.usage.empty')}
         </p>
-      )}
+      ) : null}
       <div className="flex gap-2 border-t border-line-subtle px-3 py-2.5">
         {usage && <CopyStats text={() => statsText(usage, title)} />}
         <button
@@ -139,25 +149,28 @@ function summary(usage: SessionUsage) {
     tr('overview.sessionTurns', { count: usage.turns }),
     elapsed,
   ]
-  return { cost, total, line: line.filter(Boolean).join(' · ') }
+  const scopedCache = usage.usage.codexCache ? parts.find(p => p.key === 'cacheHitRate') : undefined
+  const scope = usage.usage.codexCache
+  const unknownSplit = !!scope && (scope.main.read === null || scope.agents?.read === null)
+  return { cost, total, scopedCache, unknownSplit, line: line.filter(Boolean).join(' · ') }
 }
 
 function statsText(usage: SessionUsage, title?: string): string {
-  const { cost, line } = summary(usage)
+  const { cost, line, scopedCache, unknownSplit } = summary(usage)
   const n = counts(usage)
   const hit = cacheHitRate(n)
   return [
     [tr('session.usage.title'), title].filter(Boolean).join(' · '),
     [cost?.text, line].filter(Boolean).join(' · '),
-    tokenMixText(n, formatTokens),
-    hit !== null && `${tr('session.usage.hitRate')} ${(hit * 100).toFixed(1)}%`,
+    !unknownSplit && tokenMixText(n, formatTokens),
+    scopedCache?.text ?? (hit !== null && `${tr('session.usage.hitRate')} ${(hit * 100).toFixed(1)}%`),
   ]
     .filter(Boolean)
     .join('\n')
 }
 
 function UsageDetail({ usage, title }: { usage: SessionUsage; title?: string }) {
-  const { cost, total, line } = summary(usage)
+  const { cost, total, line, scopedCache, unknownSplit } = summary(usage)
   const n = counts(usage)
   const hit = cacheHitRate(n)
   // 平均每轮：只在每一轮都有费用时算，前缀（≈）跟着合计
@@ -182,12 +195,13 @@ function UsageDetail({ usage, title }: { usage: SessionUsage; title?: string }) 
         </b>
         <span className="min-w-0 truncate pb-1 text-label text-fg-muted">{line}</span>
       </div>
-      <TokenMix counts={n} className="mt-3 h-1.5" />
+      {!unknownSplit && <TokenMix counts={n} className="mt-3 h-1.5" />}
       <div className="mt-2.5 grid grid-cols-2 gap-x-5 gap-y-1.5 text-fg-secondary">
-        {TOKEN_KINDS.map(k => (
-          <Stat key={k.key} color={k.color} label={k.label()} value={formatTokens(n[k.key])} />
-        ))}
-        {hit !== null && <Stat label={tr('session.usage.hitRate')} value={`${(hit * 100).toFixed(1)}%`} />}
+        {!unknownSplit &&
+          TOKEN_KINDS.map(k => <Stat key={k.key} color={k.color} label={k.label()} value={formatTokens(n[k.key])} />)}
+        {hit !== null && !scopedCache && (
+          <Stat label={tr('session.usage.hitRate')} value={`${(hit * 100).toFixed(1)}%`} />
+        )}
         {average !== null && (
           <Stat
             label={tr('session.usage.perTurnCost')}
@@ -195,6 +209,11 @@ function UsageDetail({ usage, title }: { usage: SessionUsage; title?: string }) 
           />
         )}
       </div>
+      {scopedCache && (
+        <p className="mt-2 text-fg-secondary" title={scopedCache.title}>
+          {scopedCache.text}
+        </p>
+      )}
       {turns.length > 1 && (
         <>
           <div className="mt-3.5 flex justify-between text-label text-fg-faint">
@@ -277,10 +296,14 @@ function CopyStats({ text }: { text: () => string }) {
 }
 
 /** 输入框状态栏右边的图标按钮（只有图标，不带字） */
-export function SessionUsageButton({ sessionId }: { sessionId: string }) {
+export function SessionUsageButton({ sessionId, compact = false }: { sessionId: string; compact?: boolean }) {
   useI18n()
   const [open, setOpen] = useState(false)
   const anchor = useRef<HTMLButtonElement>(null)
+  const usage = useSessionUsage(compact ? sessionId : '')
+  const live = useLiveTurnUsage(compact ? sessionId : '')
+  const metrics = quickStatusParts(usage, live)
+  if (compact && metrics.length === 0 && live === undefined) return null
   return (
     <>
       <button
@@ -289,12 +312,17 @@ export function SessionUsageButton({ sessionId }: { sessionId: string }) {
         data-session-usage-toggle
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={tr('session.usage.title')}
+        aria-label={[tr('session.usage.title'), ...metrics].join(' · ')}
         title={tr('session.usage.title')}
         onClick={() => setOpen(v => !v)}
         className={cn('press inline-flex items-center rounded px-1 hover:bg-hover hover:text-fg', open && 'text-fg')}
       >
         <ChartNoAxesColumn size={13} strokeWidth={1.5} />
+        {compact && (
+          <span data-quota-label className="ml-1 whitespace-nowrap text-meta tabular-nums">
+            {metrics.join(' · ')}
+          </span>
+        )}
       </button>
       <SessionUsagePopover
         sessionId={sessionId}

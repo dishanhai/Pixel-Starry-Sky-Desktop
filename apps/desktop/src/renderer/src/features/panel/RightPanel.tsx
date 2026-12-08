@@ -7,6 +7,9 @@ import { CommentsPanel } from './CommentsPanel'
 import { EnvironmentPanel, OPEN_BROWSER } from './EnvironmentPanel'
 import { CopiesPanel } from './CopiesPanel'
 import { ConnectorsPanel } from './connectors/ConnectorsPanel'
+import { OverviewScope } from './overview/overviewPrefs'
+import { useEngineState } from '@/features/engine'
+import { isChatProject } from '@pixelsky/protocol'
 import { OverviewPanel } from './overview/OverviewPanel'
 import { GitPanel } from './git/GitPanel'
 import { ArtifactsPanel } from './artifacts/ArtifactsPanel'
@@ -42,6 +45,15 @@ export function RightPanel({ maximized = false, visible = true }: { maximized?: 
     workspace = useActiveWorkspace(),
     terminal = useTerminalUi(),
     files = useFiles()
+  const session = workspace.ref?.sessionId
+  const project = useEngineState(
+    s =>
+      workspace.ref?.projectId ??
+      (session
+        ? (s.snapshots[session]?.record.projectId ??
+          s.sessions.find(row => row.record.id === session)?.record.projectId)
+        : undefined),
+  )
   const normalizedPath = workspace.path.replaceAll('\\', '/')
   const machineState = useMachines(),
     machine = workspace.ref ? machineOf(workspace.ref.projectId ?? workspace.ref.sessionId) : machineState.currentId
@@ -194,81 +206,83 @@ export function RightPanel({ maximized = false, visible = true }: { maximized?: 
         }
       }}
     >
-      <WorkspaceTabs
-        layout={layout}
-        maximized={maximized}
-        busy={busy}
-        onSelect={select}
-        onClose={ids => void close(ids)}
-        onMoveFile={moveFile}
-      />
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {parsed && layout.active && (
-          <FileEditor
-            key={layout.active}
-            id={layout.active}
-            active={visible}
-            explorer={
-              <FileTree
-                key={JSON.stringify(activeFile?.ref ?? parsed.ref)}
-                requested={activeFile?.ref ?? parsed.ref}
-                scoped
-                visible={visible}
-              />
-            }
-            onMoveToChat={() => moveFile(layout.active!)}
-          />
-        )}
-        <div
-          className={layout.active === 'files' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
-          inert={layout.active !== 'files'}
-        >
-          <FileTree
-            key={scope + JSON.stringify(requested)}
-            requested={requested ?? workspace.ref}
-            scoped
-            heading={false}
-            visible={visible && layout.active === 'files'}
-          />
+      <OverviewScope.Provider value={{ project: isChatProject(project) ? undefined : project, session }}>
+        <WorkspaceTabs
+          layout={layout}
+          maximized={maximized}
+          busy={busy}
+          onSelect={select}
+          onClose={ids => void close(ids)}
+          onMoveFile={moveFile}
+        />
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          {parsed && layout.active && (
+            <FileEditor
+              key={layout.active}
+              id={layout.active}
+              active={visible}
+              explorer={
+                <FileTree
+                  key={JSON.stringify(activeFile?.ref ?? parsed.ref)}
+                  requested={activeFile?.ref ?? parsed.ref}
+                  scoped
+                  visible={visible}
+                />
+              }
+              onMoveToChat={() => moveFile(layout.active!)}
+            />
+          )}
+          <div
+            className={layout.active === 'files' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
+            inert={layout.active !== 'files'}
+          >
+            <FileTree
+              key={scope + JSON.stringify(requested)}
+              requested={requested ?? workspace.ref}
+              scoped
+              heading={false}
+              visible={visible && layout.active === 'files'}
+            />
+          </div>
+          <TerminalPanel embedded visible={visible && layout.active === 'terminal'} />
+          {(
+            ['overview', 'git', 'artifacts', 'comments', 'tasks', 'sandbox', 'copies', 'connectors', 'browser'] as const
+          ).map(
+            kind =>
+              (visited.has(kind) || layout.active === kind) && (
+                <div
+                  key={kind}
+                  className={layout.active === kind ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
+                  inert={layout.active !== kind}
+                >
+                  {kind === 'overview' ? (
+                    <OverviewPanel active={visible && layout.active === 'overview'} />
+                  ) : kind === 'git' ? (
+                    <GitPanel active={visible && layout.active === 'git'} />
+                  ) : kind === 'artifacts' ? (
+                    <ArtifactsPanel active={visible && layout.active === 'artifacts'} />
+                  ) : kind === 'comments' ? (
+                    <CommentsPanel />
+                  ) : kind === 'tasks' ? (
+                    <TasksPanel />
+                  ) : kind === 'sandbox' ? (
+                    <EnvironmentPanel />
+                  ) : kind === 'copies' ? (
+                    <CopiesPanel />
+                  ) : kind === 'connectors' ? (
+                    <ConnectorsPanel active={visible && layout.active === 'connectors'} />
+                  ) : (
+                    <BrowserTab
+                      requested={browserRequest}
+                      onHandled={seq => setBrowserRequest(current => (current?.seq === seq ? null : current))}
+                    />
+                  )}
+                </div>
+              ),
+          )}
+          {layout.active === null && <ToolLauncher scope={scope} showRecent={!!workspace.ref} onSelect={select} />}
         </div>
-        <TerminalPanel embedded visible={visible && layout.active === 'terminal'} />
-        {(
-          ['overview', 'git', 'artifacts', 'comments', 'tasks', 'sandbox', 'copies', 'connectors', 'browser'] as const
-        ).map(
-          kind =>
-            (visited.has(kind) || layout.active === kind) && (
-              <div
-                key={kind}
-                className={layout.active === kind ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
-                inert={layout.active !== kind}
-              >
-                {kind === 'overview' ? (
-                  <OverviewPanel active={visible && layout.active === 'overview'} />
-                ) : kind === 'git' ? (
-                  <GitPanel active={visible && layout.active === 'git'} />
-                ) : kind === 'artifacts' ? (
-                  <ArtifactsPanel active={visible && layout.active === 'artifacts'} />
-                ) : kind === 'comments' ? (
-                  <CommentsPanel />
-                ) : kind === 'tasks' ? (
-                  <TasksPanel />
-                ) : kind === 'sandbox' ? (
-                  <EnvironmentPanel />
-                ) : kind === 'copies' ? (
-                  <CopiesPanel />
-                ) : kind === 'connectors' ? (
-                  <ConnectorsPanel active={visible && layout.active === 'connectors'} />
-                ) : (
-                  <BrowserTab
-                    requested={browserRequest}
-                    onHandled={seq => setBrowserRequest(current => (current?.seq === seq ? null : current))}
-                  />
-                )}
-              </div>
-            ),
-        )}
-        {layout.active === null && <ToolLauncher scope={scope} showRecent={!!workspace.ref} onSelect={select} />}
-      </div>
+      </OverviewScope.Provider>
     </aside>
   )
 }

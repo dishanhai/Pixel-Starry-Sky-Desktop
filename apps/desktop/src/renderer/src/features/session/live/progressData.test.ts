@@ -11,7 +11,7 @@ import {
   turnKey,
 } from './progressData'
 
-const user = (id: string, mode?: 'guidance'): Item => ({ kind: 'user', id, text: id, createdAt: 0, mode })
+const user = (id: string, mode?: 'guidance'): Extract<Item, { kind: 'user' }> => ({ kind: 'user', id, text: id, createdAt: 0, mode })
 const steps = (...s: TodoStep['status'][]): TodoStep[] => s.map((status, i) => ({ text: `step ${i}`, status }))
 const todo = (id: string, s: TodoStep[]): Item => ({ kind: 'todo', id, steps: s, status: 'completed' })
 const reply = (id: string): Item => ({ kind: 'assistant', id, text: 'ok', status: 'completed' })
@@ -67,6 +67,36 @@ describe('currentPlan', () => {
   it('空的待办跳过，没有待办时为 null', () => {
     expect(currentPlan([user('u1'), todo('t1', steps('pending')), todo('t2', [])], false)?.id).toBe('t1')
     expect(currentPlan([user('u1'), reply('a')], true)).toBeNull()
+  })
+})
+
+describe('resumed Codex TODO', () => {
+  const pending = todo('cx-plan-first', steps('completed', 'in_progress', 'pending'))
+  const initial: Item[] = [
+    user('u1'),
+    pending,
+    { kind: 'turn_stats', id: 'interrupted', turnId: 'one', outcome: 'interrupted', usage: { models: {}, durationMs: 1 } },
+  ]
+
+  it('retains the same steps and progress through repeated explicit continuations', () => {
+    const next: Item = { ...user('u2'), text: '继续' }
+    const again: Item = { ...user('u3'), text: 'Resume.' }
+    expect(currentPlan([...initial, next, reply('working'), again], 'resume')).toMatchObject({
+      id: 'cx-plan-first', done: 1, steps: steps('completed', 'in_progress', 'pending'),
+    })
+  })
+
+  it('does not revive completed plans or carry a plan into an unrelated request', () => {
+    const resume: Item = { ...user('u3'), text: '繼續任務！' }
+    expect(currentPlan([todo('cx-plan-done', steps('completed')), resume], 'resume')).toBeNull()
+    expect(currentPlan([...initial, user('new task'), resume], 'resume')).toBeNull()
+  })
+
+  it('uses the resumed turn’s own plan or explicit clear as soon as it arrives', () => {
+    const resume: Item = { ...user('u2'), text: '继续任务' }
+    expect(currentPlan([...initial, resume, todo('cx-plan-fresh', steps('pending'))], 'resume')?.id)
+      .toBe('cx-plan-fresh')
+    expect(currentPlan([...initial, resume, todo('cx-plan-clear', [])], 'resume')).toBeNull()
   })
 })
 

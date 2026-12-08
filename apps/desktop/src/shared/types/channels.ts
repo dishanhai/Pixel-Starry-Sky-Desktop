@@ -748,6 +748,7 @@ export type FlowAction =
       type: 'create'
       title: string
       steps?: FlowStepInput[]
+      brief?: FlowBrief
       planner?: { memberId: string; request: string }
     } & FlowOptions)
   | ({

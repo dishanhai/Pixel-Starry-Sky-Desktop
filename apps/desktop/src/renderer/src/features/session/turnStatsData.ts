@@ -1,5 +1,5 @@
 import { tr } from '../../i18n/core'
-import type { ModelTurnUsage, TurnUsage } from '@pixelsky/protocol'
+import type { CodexCacheCounts, ModelTurnUsage, TurnUsage } from '@pixelsky/protocol'
 import type { ReplyStatKey } from '../settings/replyStats'
 import { outputSpeed } from '@pixelsky/protocol'
 import { actualMoney, formatCost, formatDuration, formatFirstToken, formatTokens } from '../usage/format'
@@ -30,6 +30,8 @@ export function replyStatParts(usage: TurnUsage): { parts: StatPart[]; detail: s
     cacheRead = sum('cacheRead'),
     cacheWrite = sum('cacheWrite'),
     requests = sum('requests')
+  const scopes = usage.codexCache
+  const splitKnown = !scopes || (scopes.main.read !== null && scopes.agents?.read !== null)
   const totalInput = input !== null && cacheRead !== null && cacheWrite !== null ? input + cacheRead + cacheWrite : null
   const totalTokens = totalInput !== null && output !== null ? totalInput + output : null
   const hitRate = totalInput !== null && totalInput > 0 && cacheRead !== null ? cacheRead / totalInput : null
@@ -54,8 +56,8 @@ export function replyStatParts(usage: TurnUsage): { parts: StatPart[]; detail: s
     .map(([name, m]) =>
       tr('session.turnStatsData.uncachedInputCacheRead', {
         p0: name,
-        p1: tokens(m.input),
-        p2: tokens(m.cacheRead),
+        p1: tokens(splitKnown ? m.input : null),
+        p2: tokens(splitKnown ? m.cacheRead : null),
         p3: tokens(m.cacheWrite),
         p4: tokens(m.output),
         p5: known(m.requests) ? m.requests : '—',
@@ -106,7 +108,7 @@ export function replyStatParts(usage: TurnUsage): { parts: StatPart[]; detail: s
   count(
     'inputTokens',
     tr('session.turnStatsData.input'),
-    input,
+    splitKnown ? input : null,
     tr('session.turnStatsData.uncachedInputTokensExcluding'),
   )
   count('outputTokens', tr('session.live.SessionStrips.output'), output, tr('session.turnStatsData.outputTokens'))
@@ -116,12 +118,29 @@ export function replyStatParts(usage: TurnUsage): { parts: StatPart[]; detail: s
     totalTokens,
     tr('session.turnStatsData.totalTokensUncachedInput'),
   )
-  count('cacheRead', tr('session.turnStatsData.cacheRead'), cacheRead, tr('session.turnStatsData.cacheReadTokens'))
+  count(
+    'cacheRead',
+    tr('session.turnStatsData.cacheRead'),
+    splitKnown ? cacheRead : null,
+    tr('session.turnStatsData.cacheReadTokens'),
+  )
   count('cacheWrite', tr('session.turnStatsData.cacheWrite'), cacheWrite, tr('session.turnStatsData.cacheWriteTokens'))
-  if (hitRate !== null)
+  const percent = (rate: number) => (rate * 100).toFixed(1).replace(/\.0$/, '')
+  if (scopes) {
+    const display = ({ read, input }: CodexCacheCounts) =>
+      read === null || input <= 0 ? tr('session.turnStatsData.cacheUnreported') : percent(read / input) + '%'
+    const main = tr('session.turnStatsData.codexMainCache', { p0: display(scopes.main) })
+    const agents =
+      scopes.agents === undefined ? '' : tr('session.turnStatsData.codexAgentCache', { p0: display(scopes.agents) })
     parts.push({
       key: 'cacheHitRate',
-      text: tr('session.turnStatsData.cacheHit', { p0: (hitRate * 100).toFixed(1).replace(/\.0$/, '') }),
+      text: agents ? main + ' · ' + agents : main,
+      title: tr('session.turnStatsData.codexCacheScopeHelp'),
+    })
+  } else if (hitRate !== null)
+    parts.push({
+      key: 'cacheHitRate',
+      text: tr('session.turnStatsData.cacheHit', { p0: percent(hitRate) }),
       get title() {
         return tr('session.turnStatsData.cacheReadAllInput')
       },

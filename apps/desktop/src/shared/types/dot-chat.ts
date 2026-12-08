@@ -53,6 +53,7 @@ export interface DotChatBridge {
   pickFiles(key: string): Promise<DotLocalFile[]>
   addFiles(key: string, files: DotDroppedFile[]): Promise<DotLocalFile[]>
   onChange(callback: (change: DotChatChange) => void): () => void
+  fileInfo(key: string, fileId: string): Promise<Pick<DotRemoteFile, 'name' | 'mime'>>
   file(key: string, fileId: string): Promise<DotRemoteFile>
   saveFile(key: string, fileId: string): Promise<boolean>
   computerOffer(key: string, offer: string): Promise<string>

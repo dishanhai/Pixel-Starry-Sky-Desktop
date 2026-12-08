@@ -6,7 +6,7 @@ import { ChevronRight, Gauge, type LucideIcon } from 'lucide-react'
 import { cn } from '@/ui'
 import { tr } from '@/i18n/core'
 import type { QuotaLevel } from '@/features/session/quota/quotaModel'
-import { overviewPrefs, useOverviewPrefs } from './overviewPrefs'
+import { useOverviewActions, useOverviewPrefs } from './overviewPrefs'
 
 /** 坏了（红）还是要你处理（橙）；别的都是灰 */
 export type Tone = 'bad' | 'warn'
@@ -44,6 +44,7 @@ export function Section({
   className?: string
   children: ReactNode
 }) {
+  const overviewPrefs = useOverviewActions()
   const open = !useOverviewPrefs().collapsed.includes(id)
   const side = open ? right : summary
   return (

@@ -71,7 +71,19 @@ describe('parseCodexRateLimits', () => {
         balance: null,
       },
     )
-    expect(ok(withSnapshot({ credits: null })).extras.credits).toBeUndefined()
+    expect(ok({ rateLimits: { credits: null } }).extras.credits).toBeUndefined()
+  })
+
+  it('preserves explicit zero and reads credits only from the matching account bucket', () => {
+    const zero = { hasCredits: false, unlimited: false, balance: '0' }
+    expect(ok({ rateLimits: { credits: zero } }).extras.credits).toEqual({
+      hasCredits: false,
+      unlimited: false,
+      balance: 0,
+    })
+    expect(ok({ rateLimits: { credits: { balance: '  ' } } }).extras.credits).toBeUndefined()
+    expect(ok({ rateLimits: {}, rateLimitsByLimitId: { codex: { credits: zero } } }).extras.credits?.balance).toBe(0)
+    expect(ok({ rateLimits: {}, rateLimitsByLimitId: { another: { credits: zero } } }).extras.credits).toBeUndefined()
   })
 
   it("planType 'unknown' → null", () => {

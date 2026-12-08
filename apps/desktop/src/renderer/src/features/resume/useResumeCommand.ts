@@ -7,6 +7,7 @@ import { machineOf } from '@/features/machines/store'
 
 /** 「/」菜单里像素星空自己的命令（不是引擎给的）：/resume，以及 Codex 会话里的那几条（session/appCommands.ts） */
 export interface AppCommand {
+  aosk?: import('@/features/session/aosk/commands').Action
   invocation: 'app'
   name: string
   description: string

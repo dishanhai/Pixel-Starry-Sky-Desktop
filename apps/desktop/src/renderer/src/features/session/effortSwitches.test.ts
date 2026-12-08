@@ -98,3 +98,13 @@ describe('推理强度菜单的图标条', () => {
     )
   })
 })
+
+it('shows plan mode alongside the existing switches and calls the provided session action', () => {
+  const set = vi.fn()
+  const plan = effortSwitches(source({}), { on: false, set: vi.fn() }, false, { on: true, set })
+  expect(plan.map(item => item.id)).toEqual(['fast', 'thinking', 'check', 'plan'])
+  expect(plan.at(-1)?.on).toBe(true)
+  plan.at(-1)?.set(false)
+  expect(set).toHaveBeenCalledWith(false)
+  expect(effortSwitches(source({}), null).some(item => item.id === 'plan')).toBe(false)
+})

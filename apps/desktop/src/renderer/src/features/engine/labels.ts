@@ -23,7 +23,8 @@ export const EFFORT_LABEL: Record<Effort, string> = {
 /** 新会话默认的推理强度，也是「恢复默认」按钮回到的档位 */
 export const DEFAULT_EFFORT: Effort = 'high'
 
-export function effortLabel(e: Effort | null): string {
+export function effortLabel(e: Effort | 'minimal' | null): string {
+  if (e === 'minimal') return 'Minimal'
   return e ? EFFORT_LABEL[e] : 'Default'
 }
 
@@ -222,6 +223,7 @@ export function toChangedFiles(changes: FileChange[]): ChangedFiles | null {
  * 平台额度的模型来自分组目录，不在这里（docs/ui/source-switch.md §3.2）。
  */
 export const SELF_MODELS: Record<EngineId, Array<{ value: string | null; label: string; hint: string }>> = {
+  opencode: [{ value: null, label: 'OpenCode', hint: '' }],
   dot: [
     {
       value: null,

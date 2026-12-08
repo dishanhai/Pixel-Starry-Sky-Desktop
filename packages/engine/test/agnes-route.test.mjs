@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'vitest'
 import route from '../assets/agnes-dispatch/hooks/route.cjs'
 
-const { beforeDispatch } = route
+const { beforeDispatch, afterDispatch } = route
 const env = mode => ({
   PIXELSKY_AGNES_MODE: mode,
   PIXELSKY_AGNES_URL: 'http://127.0.0.1:1234/agnes',
@@ -58,9 +59,13 @@ test('enforce denies incompatibility and failed evaluation without guessing a wo
 })
 
 test('suggest mode returns advice, not an override', async () => {
-  const result = await beforeDispatch(event, env('suggest'), async () => ok({ model: 'approved-worker' }))
+  const result = await beforeDispatch({ ...event, tool_use_id: 'call_review' }, env('suggest'), async (_url, init) => {
+    assert.equal(JSON.parse(init.body).toolUseId, 'call_review')
+    return ok({ model: 'approved-worker' })
+  })
   assert.match(result.hookSpecificOutput.additionalContext, /approved-worker/)
   assert.equal(result.hookSpecificOutput.updatedInput, undefined)
+  assert.equal(result.hookSpecificOutput.permissionDecision, undefined)
 })
 
 test('marks only the first text item and preserves structured inputs', async () => {
@@ -83,15 +88,50 @@ test('marks only the first text item and preserves structured inputs', async () 
   assert.equal(missing.hookSpecificOutput.permissionDecision, 'deny')
 })
 
-test('Codex 0.172 的 MultiAgentV2 把命名空间直接拼在前面（collaborationspawn_agent）也认；别的协作工具不认', async () => {
-  const evaluate = async () => ok({ model: 'approved-worker', effort: 'low', marker })
-  for (const tool_name of ['collaborationspawn_agent', 'collaboration:spawn_agent', 'spawn_agent', 'Agent']) {
-    const result = await beforeDispatch({ ...event, tool_name }, env('force'), evaluate)
-    assert.equal(result.hookSpecificOutput?.updatedInput?.model, 'approved-worker', tool_name)
+test('Codex 0.172 MultiAgentV2 reaches both the registered matcher and the route', async () => {
+  const manifest = JSON.parse(
+    readFileSync(new URL('../assets/agnes-dispatch/hooks/hooks.json', import.meta.url), 'utf8'),
+  )
+  const matcher = new RegExp(manifest.hooks.PreToolUse[0].matcher)
+  const toolName = 'collaborationspawn_agent'
+  for (const name of [toolName, 'collaboration.spawn_agent', 'collaboration:spawn_agent', 'spawn_agent', 'Agent'])
+    assert.equal(matcher.test(name), true, name)
+  for (const name of ['collaborationfollowup_task', 'unrelatedspawn_agent', 'apply_patch'])
+    assert.equal(matcher.test(name), false, name)
+
+  const dispatch = { ...event, tool_name: toolName }
+  const inherited = { ...dispatch, tool_input: { message: event.tool_input.message } }
+  let calls = 0
+  const evaluate = async () => {
+    calls++
+    return ok({ model: 'approved-worker', marker })
   }
-  const mustNotRun = () => {
-    throw new Error('unwanted evaluation')
-  }
-  for (const tool_name of ['collaborationsend_message', 'xcollaborationspawn_agent', 'spawn_agents'])
-    assert.deepEqual(await beforeDispatch({ ...event, tool_name }, env('force'), mustNotRun), {}, tool_name)
+  const denied = await beforeDispatch(inherited, env('force'), evaluate)
+  assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny')
+  assert.equal(calls, 0)
+
+  const forced = await beforeDispatch(dispatch, env('force'), evaluate)
+  assert.equal(forced.hookSpecificOutput.permissionDecision, 'allow')
+  assert.equal(forced.hookSpecificOutput.updatedInput.model, 'approved-worker')
+
+  const suggested = await beforeDispatch(inherited, env('suggest'), evaluate)
+  assert.match(suggested.hookSpecificOutput.additionalContext, /approved-worker/)
+  assert.equal(suggested.hookSpecificOutput.updatedInput, undefined)
+  assert.equal(calls, 2)
+})
+
+test('successful dispatch returns actual model context to the parent without another evaluation', async () => {
+  const post = { ...event, hook_event_name: 'PostToolUse', tool_use_id: 'call_spawn' }
+  const receipt = { agent: 'audit', model: 'gpt-6-luna', effort: 'medium', source: 'agnes' }
+  const hook = await afterDispatch(post, env('force'), async (url, init) => {
+    assert.equal(url, env('force').PIXELSKY_AGNES_URL + '/receipt')
+    assert.deepEqual(JSON.parse(init.body), { threadId: 'main', turnId: 'round', toolUseId: 'call_spawn' })
+    return ok({ receipt })
+  })
+  assert.deepEqual(hook, { hookSpecificOutput: {
+    hookEventName: 'PostToolUse',
+    additionalContext: 'Agnes dispatch receipt (actual child startup, not a recommendation): ' + JSON.stringify(receipt),
+  } })
+  assert.deepEqual(await afterDispatch(post, env('force'), async () => ok({ receipt: null })), {})
+  assert.deepEqual(await afterDispatch({ ...post, hook_event_name: 'PostToolUseFailure' }, env('force')), {})
 })

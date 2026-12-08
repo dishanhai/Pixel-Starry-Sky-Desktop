@@ -942,7 +942,11 @@ class TodoCard extends StatelessWidget {
           const SizedBox(height: 6),
           for (final s in steps)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 3),
+              padding: EdgeInsetsDirectional.only(
+                top: 3,
+                bottom: 3,
+                start: str(s['taskKey'])?.contains('.') == true ? 20 : 0,
+              ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [

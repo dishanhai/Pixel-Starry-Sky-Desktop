@@ -227,6 +227,28 @@ describe('UsageStore 按天合计', () => {
     dirs.push(dir)
     return new UsageStore(dir)
   }
+  it('prices 5h and week subsets independently and excludes other routes, engines and overlapping turns', () => {
+    const s = store()
+    const gpt = { model: 'gpt-6.2-sol', engine: 'codex', input: 0, output: 1_000_000 }
+    s.append([
+      record({ ...gpt, id: 'short' }),
+      record({ ...gpt, id: 'long', startedAt: now - 5000, endedAt: now - 3000 }),
+      record({ ...gpt, id: 'straddle', startedAt: now - 15_000, endedAt: now - 500 }),
+      record({ ...gpt, id: 'external', route: 'api-key' }),
+      record({ ...gpt, id: 'other-engine', engine: 'claude' }),
+      record({ ...gpt, id: 'unknown', model: 'unpriced' }),
+    ])
+    expect(
+      s.windowValues('codex', [
+        { from: now - 2000, to: now },
+        { from: now - 10000, to: now },
+      ]),
+    ).toEqual([
+      { usd: 10, priced: 1, unpriced: 1 },
+      { usd: 20, priced: 2, unpriced: 1 },
+    ])
+  })
+
   const now = new Date(2026, 10, 6, 15).getTime()
   const record = (over: Partial<UsageRecord>): UsageRecord => ({
     v: 1,

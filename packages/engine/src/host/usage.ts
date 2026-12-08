@@ -427,6 +427,10 @@ export class HostUsage {
     for (const job of this.settlements.values()) job.abort()
   }
 
+  localWindowValues(engine: string, ranges: readonly { from: number; to: number }[]) {
+    return this.ctx.usage.windowValues(engine, ranges)
+  }
+
   usageSummary(q: UsageQuery): UsageSummary {
     return this.ctx.usage.summary(q)
   }

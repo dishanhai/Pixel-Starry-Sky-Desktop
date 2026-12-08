@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   release: vi.fn(),
   notify: vi.fn(),
   read: vi.fn(),
+  fileInfo: vi.fn(async () => ({ name: 'sent.png', mime: 'image/png' })),
 }))
 vi.mock('electron', () => ({ BrowserWindow: mocks.constructor, dialog: {} }))
 vi.mock('./data-dir', () => ({ dataRoot: () => 'isolated-data' }))
@@ -23,6 +24,7 @@ vi.mock('./dot-chat-sessions', () => ({
     snapshot = mocks.snapshot
     send = mocks.send
     read = mocks.read
+    fileInfo = mocks.fileInfo
     release = mocks.release
     catalog = async () => ({ entries: [{ key: 'a'.repeat(32) }], errors: [] })
   },
@@ -71,6 +73,18 @@ describe('Dot in the main conversation view', () => {
     expect(mocks.release).toHaveBeenCalledWith(first)
     expect(mocks.release).toHaveBeenCalledWith(second)
   })
+  it('resolves opaque file metadata through the reopened conversation binding', async () => {
+    initDotChat({ engine: {} } as never, () => main as never)
+    const firstView = { once: vi.fn() }
+    const reopenedView = { once: vi.fn() }
+    const file = mocks.handlers.get('dotChat:file')!
+    mocks.handlers.get('dotChat:snapshot')!({ sender: firstView }, first)
+    await expect(file({ sender: reopenedView }, first, 'image-id', true)).resolves.toEqual({
+      name: 'sent.png', mime: 'image/png',
+    })
+    expect(mocks.fileInfo).toHaveBeenCalledWith(first, 'image-id', expect.any(AbortSignal))
+  })
+
   it('validates cursors and keeps overview-only reads separate from history', () => {
     initDotChat({ engine: {} } as never, () => main as never)
     const sender = { once: vi.fn() }

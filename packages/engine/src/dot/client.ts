@@ -1,4 +1,5 @@
 // Native web protocol, documented references and compatibility limits: packages/engine/DOT.md.
+import { DOT_TEXT_LIMIT } from '@pixelsky/protocol'
 export interface DotCredentials {
   accessToken: string
   accountId: string
@@ -21,7 +22,7 @@ export interface DotMessage {
   request_id?: string
   content: {
     text?: string
-    attachments?: { type: string; thread_id?: string }[]
+    attachments?: { type: string; thread_id?: string; file_id?: string }[]
     elicitation?: unknown
   }
 }
@@ -157,6 +158,8 @@ export function dotRetryable(error: unknown): boolean {
   if (error instanceof DotHttpError) return error.status >= 500 || error.status === 429 || error.status === 408
   return error instanceof Error && error.message === NETWORK_FAILED
 }
+
+export const dotTextRejected = (error: unknown): boolean => error instanceof DotHttpError && error.status === 413
 
 function message(value: unknown): DotMessage {
   const m = object(value)
@@ -595,6 +598,7 @@ export class DotClient {
     signal?: AbortSignal,
     fileIds: string[] = [],
   ): Promise<DotMessage> {
+    if (text.length > DOT_TEXT_LIMIT) throw new Error('Dot message exceeds the desktop text limit')
     const connection = this.connection(dot)
     const sent = message(
       await this.request(
@@ -614,7 +618,23 @@ export class DotClient {
     )
     if (sent.request_id !== requestId || sent.account_user_id !== connection.member)
       throw new Error('Dot delivery unknown; response request identity mismatch')
-    return sent
+    const matches = (item: DotMessage): boolean => {
+      if (item.deleted_at || (item.content.text ?? '') !== text) return false
+      const actual = item.content.attachments?.filter(attachment => attachment.type === 'file') ?? []
+      // Keep the upload order: it is also how local image previews are matched.
+      return actual.length === fileIds.length && actual.every((attachment, i) => attachment.file_id === fileIds[i])
+    }
+    if (matches(sent)) return sent
+    // Some replies omit the body or attachment metadata. Confirm the room message without resending.
+    const { messages } = await this.historyPage(dot, undefined, signal)
+    const confirmed = messages.find(item =>
+      item.id === sent.id && item.request_id === requestId && item.account_user_id === connection.member && matches(item),
+    )
+    if (!confirmed)
+      throw new Error(fileIds.length
+        ? 'Dot delivery unknown; not all attachments were confirmed'
+        : 'Dot delivery unknown; full message text was not confirmed')
+    return confirmed
   }
 
   async upload(
@@ -639,7 +659,7 @@ export class DotClient {
   }
 
   /** 历史消息内的 URL 可能失效；先从同一房间按文件 ID 获取新的签名下载地址。 */
-  async download(dot: DotIdentity, fileId: string, signal?: AbortSignal): Promise<DotFileData> {
+  private async roomFile(dot: DotIdentity, fileId: string, signal?: AbortSignal) {
     const connection = this.connection(dot)
     const metadata = object(
       await this.request(
@@ -652,6 +672,19 @@ export class DotClient {
     )
     if ((metadata.id && metadata.id !== fileId) || (metadata.file_id && metadata.file_id !== fileId))
       throw new Error('Dot attachment identity mismatch')
+    return metadata
+  }
+
+  async fileInfo(dot: DotIdentity, fileId: string, signal?: AbortSignal) {
+    const metadata = await this.roomFile(dot, fileId, signal)
+    return {
+      name: typeof metadata.name === 'string' ? metadata.name : typeof metadata.file_name === 'string' ? metadata.file_name : '',
+      mime: typeof metadata.mime_type === 'string' ? metadata.mime_type : '',
+    }
+  }
+
+  async download(dot: DotIdentity, fileId: string, signal?: AbortSignal): Promise<DotFileData> {
+    const metadata = await this.roomFile(dot, fileId, signal)
     const url = new URL(string(metadata.download_url))
     if (
       url.protocol !== 'https:' ||

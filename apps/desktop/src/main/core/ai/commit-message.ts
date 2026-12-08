@@ -210,7 +210,7 @@ export type Asked =
 export async function askModel(
   deps: ModelDeps,
   req: AiChannelRequest,
-  ask: { system: string; prompt: string; maxTokens: number },
+  ask: { system: string; prompt: string; maxTokens: number; isolateCodex?: true },
   cancel: AbortSignal,
   signal: AbortSignal,
 ): Promise<Asked> {
@@ -245,7 +245,11 @@ export async function askModel(
       // 命令行没有单独的系统提示入口，说明和内容放在一条消息里
       reply = await deps.engine(
         req.source,
-        { prompt: `${system}\n\n---\n\n${prompt}`, model: req.model || null },
+        {
+          prompt: `${system}\n\n---\n\n${prompt}`,
+          model: req.model || null,
+          ...(ask.isolateCodex && req.source === 'codex' ? { requireEphemeral: true } as const : {}),
+        },
         signal,
       )
     } catch (error) {

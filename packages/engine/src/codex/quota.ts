@@ -44,12 +44,18 @@ function modelLimits(snapshot: Record<string, unknown>, fallbackId: string): Quo
 
 function credits(raw: unknown): QuotaCredits | undefined {
   const c = object(raw)
-  if (typeof c.hasCredits !== 'boolean' && typeof c.unlimited !== 'boolean' && c.balance === undefined) return undefined
-  const balance = c.balance === null || c.balance === undefined || c.balance === '' ? NaN : Number(c.balance)
+  const rawBalance = c.balance
+  const amount =
+    typeof rawBalance === 'number' || (typeof rawBalance === 'string' && /^\d+(?:\.\d+)?$/.test(rawBalance.trim()))
+      ? Number(rawBalance)
+      : NaN
+  const balance = Number.isFinite(amount) && amount >= 0 ? amount : null
+  const unlimited = c.unlimited === true
+  if (typeof c.hasCredits !== 'boolean' && !unlimited && balance === null) return undefined
   return {
-    hasCredits: c.hasCredits === true,
-    unlimited: c.unlimited === true,
-    balance: Number.isFinite(balance) ? balance : null,
+    hasCredits: typeof c.hasCredits === 'boolean' ? c.hasCredits : balance !== null && balance > 0,
+    unlimited,
+    balance,
   }
 }
 
@@ -91,15 +97,17 @@ export function parseCodexRateLimits(res: unknown, observedAt: number): QuotaRea
   const windows = snapshotWindows(snapshot)
   const extras: AccountQuota['extras'] = {}
 
-  const c = credits(snapshot.credits)
+  const mainId = string(snapshot.limitId) || MAIN_LIMIT_ID
+  const buckets = object(r.rateLimitsByLimitId)
+  const primaryBucket = Object.entries(buckets).find(([key, raw]) => (string(object(raw).limitId) || key) === mainId)
+  const c = credits(snapshot.credits) ?? credits(object(primaryBucket?.[1]).credits)
   if (c) extras.credits = c
   const resets = resetCredits(r.rateLimitResetCredits)
   if (resets) extras.resetCredits = resets
 
   // 其它额度桶（limitId 和主桶不同的）放进「其它」
-  const mainId = string(snapshot.limitId) || MAIN_LIMIT_ID
   const models: QuotaModelLimit[] = []
-  for (const [key, raw] of Object.entries(object(r.rateLimitsByLimitId))) {
+  for (const [key, raw] of Object.entries(buckets)) {
     const bucket = object(raw)
     if ((string(bucket.limitId) || key) === mainId) continue
     models.push(...modelLimits(bucket, key))

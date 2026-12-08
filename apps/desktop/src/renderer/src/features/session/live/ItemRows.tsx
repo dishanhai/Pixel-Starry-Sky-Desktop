@@ -1305,6 +1305,11 @@ function ToolRowBody({ item }: { item: ItemOf<'command' | 'file_change' | 'tool'
         trailing={
           <>
             <StatusMark status={item.status} review={item.review} />
+            {item.memoryAction && (
+              <span data-memory-action={item.memoryAction} className="shrink-0 rounded-md bg-subtle px-1 text-meta text-fg">
+                {tr(item.memoryAction === 'read' ? 'session.memory.read' : 'session.memory.write')}
+              </span>
+            )}
             {integration && integrationStatus && (
               <span className="shrink-0 text-meta text-fg-muted">{integrationStatus}</span>
             )}
@@ -1463,7 +1468,11 @@ export function TodoCard({ item }: { item: ItemOf<'todo'> }) {
       {open && (
         <ul className="mt-1 ml-[15px] flex flex-col gap-1 border-l border-line pl-3.5">
           {item.steps.map((s, i) => (
-            <li key={i} className="flex items-start gap-2 text-list">
+            <li
+              key={s.taskKey ?? i}
+              data-todo-child={s.taskKey?.includes('.') || undefined}
+              className="flex items-start gap-2 text-list data-[todo-child=true]:ml-5"
+            >
               <StepMark status={s.status} live={false} />
               <span
                 className={cn(

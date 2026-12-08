@@ -2,7 +2,7 @@
 // 条上竖线是这个窗口过了多少时间；本会话的轮次、用时、Token、费用（算得出才显示）、每轮 Token 的小柱图、按模型合计
 import { useMemo, useRef } from 'react'
 import { Activity } from 'lucide-react'
-import type { Item } from '@pixelsky/protocol'
+import type { Item, TurnUsage } from '@pixelsky/protocol'
 import { cn, Select } from '@/ui'
 import { useI18n } from '@/i18n/I18nProvider'
 import { tr } from '@/i18n/core'
@@ -20,7 +20,13 @@ import {
 } from '@/features/session/quota/quotaModel'
 import { useMinuteNow } from '@/features/session/quota/quotaStore'
 import { usdText } from '@/features/session/quota/estimate'
-import { budgetLine, forecastBasis, forecastLine, localValueLine } from '@/features/session/quota/forecastPresentation'
+import {
+  budgetLine,
+  forecastBasis,
+  forecastLine,
+  localValueLine,
+  windowMoneyLines,
+} from '@/features/session/quota/forecastPresentation'
 import { feeRatio, usePlanFee, useQuotaEstimate, type QuotaEstimate } from '@/features/session/quota/useQuotaEstimate'
 import { replyStatParts } from '@/features/session/turnStatsData'
 import { useSettings } from '@/features/settings/SettingsProvider'
@@ -29,13 +35,23 @@ import { LEVEL_TONE } from './ContextSection'
 import { useSessionQuota } from './overviewData'
 import { countsForUsage, modelUsage, quotaRows, sessionUsage, windowElapsed, type SessionUsage } from './overviewModel'
 import type { SectionProps } from './OverviewPanel'
-import { Meter, NOTE, SECTION_LINKS, SectionLink, StatusTile, SUB_LABEL } from './Section'
+import { Meter, NOTE, SECTION_LINKS, SectionLink, Section, SUB_LABEL } from './Section'
 
 /** 小柱图最多画最近这么多轮 */
 const SPARK_TURNS = 12
 
 export function UsageSection({ sessionId, active }: SectionProps) {
   return active ? <UsageBody sessionId={sessionId} /> : null
+}
+
+// undefined = inactive or unsupported; null = running, waiting for provider data.
+export function useLiveTurnUsage(sessionId: string): TurnUsage | null | undefined {
+  return useEngineState(s => {
+    const snapshot = s.snapshots[sessionId]
+    if (snapshot?.turnId && (snapshot.execution?.engine ?? snapshot.record.engine) === 'codex')
+      return snapshot.liveTurnUsage ?? null
+    return undefined
+  })
 }
 
 export function useSessionUsage(sessionId: string): SessionUsage | null {
@@ -73,35 +89,28 @@ function UsageBody({ sessionId }: { sessionId: string }) {
   const now = useMinuteNow()
   const { balanceText } = useAccount()
   const usage = useSessionUsage(sessionId)
+  const live = useLiveTurnUsage(sessionId)
   const estimate = useQuotaEstimate(provider, quota, now)
   const supported = !!provider && !!quota && quota.status !== 'unsupported'
   const entries = supported ? [...quotaEntries(quota, now), ...planEntries(planLimits, now)] : []
   const rows = supported ? quotaRows(quotaLayout(quota, { provider, now, balanceText, planLimits })) : []
-  if (!rows.length && !usage) return null
+  if (!rows.length && !usage && live === undefined) return null
   const parts = usage ? replyStatParts(usage.usage).parts : []
   const cost = parts.find(p => p.key === 'cost')
   const elapsed = usage && usage.usage.durationMs > 0 ? parts.find(p => p.key === 'elapsed') : undefined
   const tight = tightestEntry(entries)
-  const tightEstimate = tight ? estimate?.windows[tight.id] : undefined
+  const liveTokens = live ? replyStatParts(live).parts.find(p => p.key === 'tokens')?.text : undefined
+  const summary =
+    liveTokens ??
+    (tight ? percentText(tight.percent) : (cost?.text ?? (usage?.tokens == null ? '—' : formatTokens(usage.tokens))))
   return (
-    <StatusTile
+    <Section
       id="usage"
       icon={Activity}
-      title={tight ? `${tr('overview.quota')} · ${tight.name}` : tr('overview.quota')}
-      value={tight ? percentText(tight.percent) : (cost?.text ?? (usage?.tokens ? formatTokens(usage.tokens) : '—'))}
-      folded={tight ? `${tr('overview.quota')} ${percentText(tight.percent)}` : undefined}
+      title={tr('overview.inspectorUsage')}
+      summary={summary}
+      right={summary}
       tone={tight ? LEVEL_TONE[tight.level] : undefined}
-      visual={tight && <PaceBar entry={tight} now={now} className="mt-[3px]" />}
-      subTone={tightEstimate?.emptyAt != null ? 'warn' : undefined}
-      sub={
-        tightEstimate?.emptyAt != null
-          ? (forecastLine(tightEstimate, now) ?? undefined)
-          : tight?.resetsAt != null
-            ? resetShort(tight.resetsAt, now)
-            : usage
-              ? tr('overview.sessionTurns', { count: usage.turns })
-              : undefined
-      }
     >
       {rows.map(row => {
         const entry = row.percent !== null ? entries.find(e => e.id === row.id) : undefined
@@ -133,6 +142,13 @@ function UsageBody({ sessionId }: { sessionId: string }) {
                 {forecast}
               </div>
             )}
+            {est?.money && (
+              <div className="mt-1 text-label text-fg-muted tabular-nums" title={tr('quotaEst.windowMoney.help')}>
+                {windowMoneyLines(est).map(line => (
+                  <div key={line}>{line}</div>
+                ))}
+              </div>
+            )}
             {budget && <div className="mt-1 text-label text-fg-muted tabular-nums">{budget}</div>}
           </div>
         )
@@ -143,7 +159,7 @@ function UsageBody({ sessionId }: { sessionId: string }) {
       <div className={SECTION_LINKS}>
         <SectionLink onClick={() => settings.openSettings('usage')}>{tr('overview.usagePage')}</SectionLink>
       </div>
-    </StatusTile>
+    </Section>
   )
 }
 

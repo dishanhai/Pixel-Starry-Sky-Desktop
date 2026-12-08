@@ -44,6 +44,21 @@ export function budgetLine(estimate: WindowEstimate): string | null {
   return tr(unit === 'day' ? 'quotaEst.budget.day' : 'quotaEst.budget.hour', { p: value })
 }
 
+export function windowMoneyLines(estimate?: WindowEstimate): string[] {
+  const money = estimate?.money
+  if (!money) return [tr('quotaEst.windowMoney.unavailable')]
+  return [
+    tr(money.partial ? 'quotaEst.windowMoney.partial' : 'quotaEst.windowMoney.observed', {
+      usd: usdText(money.observedUsd),
+    }),
+    money.projectedUsd === null
+      ? tr('quotaEst.windowMoney.collecting')
+      : tr(estimate.emptyAt !== null ? 'quotaEst.windowMoney.untilEmpty' : 'quotaEst.windowMoney.projected', {
+          usd: usdText(money.projectedUsd),
+        }),
+  ]
+}
+
 export function localValueLine(month: MonthValue): string {
   if (!month.usd) return tr('quotaEst.worthUnavailable')
   return tr(month.unpricedModels ? 'quotaEst.worthPartial' : 'quotaEst.worth', { usd: usdText(month.usd) })

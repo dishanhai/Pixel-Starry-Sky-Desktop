@@ -35,6 +35,7 @@ import {
 } from './useConnectors'
 
 const ENGINE_NAME: Record<EngineId, () => string> = {
+  opencode: () => 'OpenCode',
   dot: () => 'ChatGPT Dot',
   claude: () => 'Claude Code',
   codex: () => 'Codex',

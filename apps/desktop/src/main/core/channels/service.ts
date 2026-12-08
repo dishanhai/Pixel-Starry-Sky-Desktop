@@ -6085,6 +6085,7 @@ export class Channels {
           // 建的时候存一份：之后改频道设置不影响已有的流程
           maxRejects: c.maxRejects ?? DEFAULT_MAX_REJECTS,
           planner,
+          ...(a.brief === undefined ? {} : { brief: cleanBrief(a.brief, SELF_ID) }),
           ...(source?.attached ? { attach: [source.id] } : {}),
           ...(limits ? { limits } : {}),
           ...(a.isolate === false ? { isolate: false } : {}),

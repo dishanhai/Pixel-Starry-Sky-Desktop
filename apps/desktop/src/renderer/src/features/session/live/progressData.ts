@@ -12,7 +12,7 @@ export interface Plan {
 }
 
 export interface ProgressAgent {
-  effort?: import('@pixelsky/protocol').Effort | null
+  effort?: AgentRun['effort']
   id: string
   label: string
   state: RunState
@@ -33,7 +33,7 @@ export interface ProgressAgent {
 }
 
 /** 新的一轮：用户自己发、送到了的消息。引导、断线重连 / 额度恢复后自动发的「继续」（都带 reconnect）、没送达的都不算 */
-const isTurnStart = (item: Item): boolean =>
+const isTurnStart = (item: Item): item is Extract<Item, { kind: 'user' }> =>
   item.kind === 'user' && item.mode !== 'guidance' && item.reconnect === undefined && !item.dismissed
 
 /** 最近一轮的 key：最后一条开始新一轮的用户消息的 id（还没有时为空字符串） */
@@ -46,13 +46,20 @@ export function turnKey(items: Item[]): string {
  * 要显示的计划：最新一条待办，属于最近一轮；或者是上一轮没做完的、会话正在运行（你说「继续」时还看得到）。
  * 再往前的不显示：额度用完、中断后没勾完的旧计划，不能在之后每次回复时都冒出来
  */
-export function currentPlan(items: Item[], running: boolean): Plan | null {
+export function currentPlan(items: Item[], carry: boolean | 'resume'): Plan | null {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
-    if (item.kind !== 'todo' || item.steps.length === 0) continue
+    if (item.kind !== 'todo') continue
+    if (!item.steps.length) {
+      if (item.id.startsWith('cx-plan-')) return null
+      continue
+    }
     const done = item.steps.filter(s => s.status === 'completed').length
-    const later = items.slice(i + 1).filter(isTurnStart).length
-    if (later === 0 || (running && later === 1 && done < item.steps.length))
+    const later = items.slice(i + 1).filter(isTurnStart)
+    const resume = carry === 'resume'
+      ? later.every(({ text }) => /^(?:继续(?:任务|上(?:一个?|次)任务)?|繼續(?:任務|上(?:一個?|次)任務)?|continue|resume)[.!。！]*$/iu.test(text.trim()))
+      : carry && later.length === 1
+    if (later.length === 0 || (resume && done < item.steps.length))
       return { id: item.id, steps: item.steps, done, ...(item.carried?.length ? { carried: item.carried } : {}) }
     return null
   }
@@ -99,22 +106,35 @@ const FOLD_STEPS_OVER = 8
 
 /** 已完成的步骤能不能收成一行：全做完时列全，看得到做了什么 */
 export const canFoldDone = (plan: Plan): boolean =>
-  plan.steps.length > FOLD_STEPS_OVER && plan.done >= FOLD_DONE_FROM && plan.done < plan.steps.length
+  plan.steps.length > FOLD_STEPS_OVER &&
+  plan.done >= FOLD_DONE_FROM &&
+  plan.done < plan.steps.length &&
+  !plan.steps.some(s => s.taskKey?.includes('.'))
 
 /** 这一轮计划的结果（写在执行那一行上，docs/ui/progress-card.md §11）：stoppedAt 是没做完时停在哪一步 */
 export function planResult(items: readonly Item[]): { done: number; total: number; stoppedAt: string | null } | null {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
-    if (item.kind !== 'todo' || item.steps.length === 0) continue
+    if (item.kind !== 'todo') continue
+    if (!item.steps.length) {
+      if (item.id.startsWith('cx-plan-')) return null
+      continue
+    }
     const done = item.steps.filter(s => s.status === 'completed').length
-    const at = item.steps.find(s => s.status === 'in_progress') ?? item.steps.find(s => s.status !== 'completed')
+    const at = item.steps[activeStep(item.steps)] ?? item.steps.find(s => s.status !== 'completed')
     return { done, total: item.steps.length, stoppedAt: at?.text ?? null }
   }
   return null
 }
 
-/** 当前步骤（进行中的第一个）的下标；没有时 -1 */
-export const activeStep = (steps: TodoStep[]): number => steps.findIndex(s => s.status === 'in_progress')
+/** Prefer the active child of the first running parent over the parent heading. */
+export function activeStep(steps: TodoStep[]): number {
+  const first = steps.findIndex(s => s.status === 'in_progress')
+  const key = steps[first]?.taskKey
+  if (!key || key.includes('.')) return first
+  const child = steps.findIndex(s => s.status === 'in_progress' && s.taskKey?.startsWith(key + '.'))
+  return child < 0 ? first : child
+}
 
 /** 居中的阅读列 1024 + 两侧各留卡片 352 和边距 20；留白不足时收成顶部一条，不挤压正文 */
 export const NARROW_PX = 1024 + 2 * (352 + 20)

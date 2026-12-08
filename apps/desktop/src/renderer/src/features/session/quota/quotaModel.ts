@@ -364,8 +364,15 @@ const creditsValue = (q: AccountQuota): string | null => {
   const c = q.extras.credits
   if (!c) return null
   if (c.unlimited) return tr('quota.credits.unlimited')
-  if (!c.hasCredits || c.balance === null) return null
+  if (c.balance === null) return null
   return formatCredits(c.balance)
+}
+
+function creditsLabel(q: AccountQuota): string {
+  const c = q.extras.credits
+  const value = creditsValue(q)
+  if (value !== null) return c?.unlimited ? value : tr('quota.row.creditsLeft', { p0: value })
+  return tr(c && !c.hasCredits ? 'quota.credits.none' : 'quota.credits.unknown')
 }
 
 /** 「5 小时内已用 42%」「本周已用完」 */
@@ -410,8 +417,8 @@ export function quotaTooltip(
   if (q.blocked) lines.push(tr('quota.button.exhaustedPlain'))
   const extra = extraText(q)
   if (extra) lines.push(tr('quota.tip.pair', { p0: tr('quota.row.extra'), p1: extra }))
-  const credits = creditsValue(q)
-  if (credits) lines.push(tr('quota.tip.pair', { p0: tr('quota.card.credits'), p1: credits }))
+  if (provider === 'chatgpt' && (q.extras.credits || q.windows.length))
+    lines.push(tr('quota.tip.pair', { p0: tr('quota.card.credits'), p1: creditsLabel(q) }))
   if (q.extras.balance)
     lines.push(
       tr('quota.tip.pair', {
@@ -436,8 +443,8 @@ export function quotaAriaLabel(
   if (state === 'error') return tr('quota.aria.label', { p0: title, p1: tr('quota.aria.error') })
   const parts = [...quotaEntries(q, now), ...planRows].map(usedLine)
   if (q.blocked) parts.push(tr('quota.button.exhaustedPlain'))
-  const credits = creditsValue(q)
-  if (!parts.length && credits) parts.push(tr('quota.tip.pair', { p0: tr('quota.card.credits'), p1: credits }))
+  if (provider === 'chatgpt' && (q.extras.credits || q.windows.length))
+    parts.push(tr('quota.tip.pair', { p0: tr('quota.card.credits'), p1: creditsLabel(q) }))
   return tr('quota.aria.label', { p0: title, p1: parts.join(tr('quota.aria.join')) })
 }
 
@@ -635,15 +642,15 @@ function meterCard(e: QuotaEntry, now: number): QuotaCard {
 function creditsCard(q: AccountQuota): QuotaCard | null {
   const c = q.extras.credits
   if (!c) return null
-  const unlimited = c.unlimited
+  const value = creditsValue(q)
   return {
     id: 'credits',
     type: 'plain',
     name: tr('quota.card.credits'),
     level: 'normal',
     percent: 0,
-    value: unlimited ? tr('quota.credits.unlimited') : c.balance === null ? '—' : formatCredits(c.balance),
-    unit: unlimited || c.balance === null ? '' : tr('quota.card.left'),
+    value: value ?? creditsLabel(q),
+    unit: c.unlimited || value === null ? '' : tr('quota.card.left'),
     note: tr('quota.card.creditsNote'),
     hover: '',
   }
@@ -684,11 +691,11 @@ export function quotaLayout(q: AccountQuota, o: LayoutOptions): QuotaLayout {
     for (const e of picked) cards.push(meterCard(e, now))
     rest = windows.filter(e => !picked.includes(e))
   }
-  let creditsAsRow = false
-  if (!cards.length) {
+  const creditsAsRow = o.provider === 'chatgpt' && windows.length > 0
+  if (o.provider === 'chatgpt' && !creditsAsRow) {
     const credits = creditsCard(q)
     if (credits) cards.push(credits)
-  } else creditsAsRow = !!q.extras.credits && o.provider !== 'platform'
+  }
 
   for (const e of models)
     rows.push({
@@ -717,25 +724,14 @@ export function quotaLayout(q: AccountQuota, o: LayoutOptions): QuotaLayout {
       value: extraText(q) ?? '—',
     })
   }
-  if (creditsAsRow) {
-    const c = q.extras.credits!
-    if (c.unlimited)
-      rows.push({
-        id: 'credits',
-        name: tr('quota.card.credits'),
-        percent: null,
-        level: 'normal',
-        value: tr('quota.credits.unlimited'),
-      })
-    else if (c.hasCredits && c.balance !== null)
-      rows.push({
-        id: 'credits',
-        name: tr('quota.card.credits'),
-        percent: null,
-        level: 'normal',
-        value: tr('quota.row.creditsLeft', { p0: formatCredits(c.balance) }),
-      })
-  }
+  if (creditsAsRow)
+    rows.push({
+      id: 'credits',
+      name: tr('quota.card.credits'),
+      percent: null,
+      level: 'normal',
+      value: creditsLabel(q),
+    })
   for (const p of o.planLimits ?? []) {
     if (!(p.limit > 0)) continue
     const percent = planPercent(p)

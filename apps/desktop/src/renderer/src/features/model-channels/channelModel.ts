@@ -13,8 +13,8 @@ import {
 } from '@/features/account/platform'
 
 /** ① 像素星空账号、② Claude、③ ChatGPT、④ Dot（共用 Codex 登录）、⑤ Antigravity、⑥ 自定义接口 */
-export type ChannelId = 'platform' | 'claude' | 'chatgpt' | 'google' | 'custom' | 'dot'
-export const CHANNELS: readonly ChannelId[] = ['platform', 'claude', 'chatgpt', 'dot', 'google', 'custom']
+export type ChannelId = 'platform' | 'claude' | 'chatgpt' | 'google' | 'custom' | 'dot' | 'opencode'
+export const CHANNELS: readonly ChannelId[] = ['platform', 'claude', 'chatgpt', 'dot', 'google', 'opencode', 'custom']
 
 /** 授权通道只能交给官方工具（订阅 / 账号只给它们用） */
 export const AUTH_ENGINE = { claude: 'claude', chatgpt: 'codex', google: 'antigravity' } as const satisfies Record<
@@ -31,6 +31,7 @@ export const isAuthChannel = (c: ChannelId): c is AuthChannel => c === 'claude' 
  */
 export function channelOf(engine: EngineId, source: CreditSource): ChannelId {
   if (engine === 'dot') return 'dot'
+  if (engine === 'opencode') return 'opencode'
   if (source === 'platform' || source === 'custom') return source
   return engine === 'claude'
     ? 'claude'
@@ -108,6 +109,7 @@ export function executorsFor(
   ctx: { groups: PlatformGroup[]; providers: Pick<ProviderView, 'id' | 'protocol'>[] },
 ): EngineId[] {
   if (target.channel === 'dot') return ['dot']
+  if (target.channel === 'opencode') return ['opencode']
   if (isAuthChannel(target.channel)) return [AUTH_ENGINE[target.channel]]
   if (target.channel === 'custom') {
     const p = ctx.providers.find(x => x.id === target.providerId)
@@ -215,7 +217,7 @@ export function channelState(
     return platformModels(p.groups).length > 0 ? { kind: 'ready' } : { kind: 'no-route' }
   }
   if (channel === 'custom') return ctx.providers.length > 0 ? { kind: 'ready' } : { kind: 'empty' }
-  const info = ctx.engines.find(e => e.id === AUTH_ENGINE[channel])
+  const info = ctx.engines.find(e => e.id === (channel === 'opencode' ? 'opencode' : AUTH_ENGINE[channel]))
   if (!info) return { kind: 'loading' }
   switch (info.status) {
     case 'ready':
@@ -278,6 +280,7 @@ export interface MenuInput {
   platform: { email: string | null; loaded: boolean; loading: boolean; groups: PlatformGroup[]; hiddenModels: string[] }
   /** 授权通道列的模型（引擎的别名表 / 目录） */
   selfModels: Record<AuthChannel, Array<{ value: string | null }>>
+  opencodeModels?: Array<{ value: string | null }>
   providers: Array<Pick<ProviderView, 'id' | 'protocol' | 'models'>>
   engines: Array<Pick<EngineInfo, 'id' | 'status' | 'message' | 'account'>>
   remembered: Record<string, EngineId>
@@ -306,7 +309,11 @@ export function buildChannelMenu(input: MenuInput): ChannelGroupView[] {
   }
   // Dot 只给本机登录着 ChatGPT Pro 的用户（引擎报 ready：当前 Codex 账号读得到 Pro 的登录）；没登录、Plus、
   // 旧版远端没有这个引擎时都不列（docs/ui/dot-optimize.md §2 B1）
-  return CHANNELS.filter(c => c !== 'dot' || input.engines.some(e => e.id === 'dot' && e.status === 'ready')).map(
+  return CHANNELS.filter(c => {
+    if (c === 'dot') return input.engines.some(e => e.id === 'dot' && e.status === 'ready')
+    if (c === 'opencode') return input.engines.some(e => e.id === 'opencode' && e.status !== 'unsupported')
+    return true
+  }).map(
     channel => {
       const state = channelState(channel, {
         platform: input.platform,
@@ -323,6 +330,10 @@ export function buildChannelMenu(input: MenuInput): ChannelGroupView[] {
         )
       } else if (channel === 'dot') {
         rows = [row({ channel, model: null, providerId: null }, 'dot')]
+      } else if (channel === 'opencode') {
+        rows = (input.opencodeModels ?? [{ value: null }]).map(m =>
+          row({ channel, model: m.value, providerId: null }, `opencode:${m.value ?? ''}`),
+        )
       } else if (channel === 'custom') {
         rows = input.providers.map(p => {
           const current = input.selection?.channel === 'custom' && input.selection.providerId === p.id
@@ -348,7 +359,7 @@ export function buildChannelMenu(input: MenuInput): ChannelGroupView[] {
 export const EXECUTOR_KEY = 'pixelsky.channels.executor.v1'
 export const NEW_TASK_KEY = 'pixelsky.channels.newTask.v1'
 
-const ENGINE_IDS: readonly EngineId[] = ['claude', 'codex', 'pixel', 'omp', 'antigravity', 'dot']
+const ENGINE_IDS: readonly EngineId[] = ['claude', 'codex', 'pixel', 'omp', 'antigravity', 'dot', 'opencode']
 const isEngine = (v: unknown): v is EngineId => typeof v === 'string' && (ENGINE_IDS as string[]).includes(v)
 
 export function parseExecutorMemory(raw: string | null): Record<string, EngineId> {

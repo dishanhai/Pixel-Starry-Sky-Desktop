@@ -4,7 +4,7 @@ import { CodexProcess, array, object, string } from './process'
 
 const log = logger('engine.codex')
 
-export async function codexCatalog(proc: CodexProcess): Promise<EngineCatalog> {
+async function codexModels(proc: CodexProcess): Promise<EngineModel[]> {
   const models: EngineModel[] = []
   let cursor: string | null = null
   const seen = new Set<string>()
@@ -42,27 +42,33 @@ export async function codexCatalog(proc: CodexProcess): Promise<EngineCatalog> {
     if (cursor && seen.has(cursor)) throw new Error('Codex model pagination repeated')
     if (cursor) seen.add(cursor)
   } while (cursor && seen.size < 20)
-  const [auth, config] = await Promise.all([
-    // 读账号要连 ChatGPT，网络慢时会超时（workspace routing discovery）；发消息不靠它，不能拖垮启动
+  return models
+}
+
+export async function codexCatalog(proc: CodexProcess, includeLayers = false) {
+  const [models, auth, config] = await Promise.all([
+    codexModels(proc),
     proc.request('account/read', { refreshToken: false }).catch(error => {
-      log.warn('读不到 Codex 账号，账号类型暂时未知', { error: describeError(error) })
+      log.warn('Could not read the Codex account; its type is unknown', { error: describeError(error) })
       return null
     }),
-    proc.request('config/read', { includeLayers: false }),
+    proc.request('config/read', { includeLayers }).catch(error => {
+      // Older/custom servers can reject the layers option; effective config is still required.
+      if (!includeLayers) throw error
+      return proc.request('config/read', { includeLayers: false })
+    }),
   ])
-  // undefined 是没读到，null 是读到了但没登录
-  const authType = auth ? string(object(auth.account).type) || null : undefined
-  const rateLimits =
-    authType === 'chatgpt' ? await proc.request('account/rateLimits/read', {}, 8000).catch(() => null) : null
-  return {
+  const catalog: EngineCatalog = {
     outputStyles: [],
     currentOutputStyle: null,
     models,
     currentModel: string(object(config.config).model) || null,
     currentProvider: string(object(config.config).model_provider) || 'openai',
-    authType,
-    rateLimits,
+    // undefined means the RPC failed, while null means there is no signed-in account.
+    authType: auth ? string(object(auth.account).type) || null : undefined,
   }
+  // Quota is read separately by the host, not by model discovery or thread startup.
+  return { catalog, auth, config }
 }
 
 /**

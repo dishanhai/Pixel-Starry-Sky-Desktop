@@ -1,11 +1,19 @@
 // 订阅额度估算的数据（docs/ui/quota-estimate.md §2）：这个引擎走订阅登录（route cli）的用量记录 + 月费选择。
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { quotaWindowObservedAt, type AccountQuota, type QuotaProvider, type UsageGroupRow } from '@pixelsky/protocol'
+import {
+  quotaWindowObservedAt,
+  type AccountQuota,
+  type LocalWindowValue,
+  type QuotaProvider,
+  type UsageGroupRow,
+} from '@pixelsky/protocol'
+import { bridge } from '@/features/engine'
 import { onUsageChange, readQuotaMonth } from '@/features/usage/source'
 import {
   PLAN_FEES,
   PROVIDER_ENGINE,
   defaultFeeId,
+  forecastWindowMoney,
   monthValue,
   windowEstimate,
   type MonthValue,
@@ -62,9 +70,47 @@ export function useQuotaEstimate(
       cancelled = true
     }
   }, [supported, engine, day, version])
+  const windowRangeKey = JSON.stringify(
+    !quota || quota.status !== 'ok' || quota.pending
+      ? []
+      : windows.flatMap(w => {
+          if ((w.durationMins !== 300 && w.durationMins !== 10_080) || w.resetsAt === null || w.expired) return []
+          const to = quotaWindowObservedAt(quota, w.id)
+          const from = w.resetsAt - w.durationMins * 60_000
+          if (to === null || to <= from || to >= w.resetsAt || quotaObservations.forWindow(quota, w.id)?.discontinuity)
+            return []
+          return [{ id: w.id, from, to }]
+        }),
+  )
+  const quotaAccount = quota?.account
+  const [windowData, setWindowData] = useState<{
+    key: string
+    engine: string
+    account: typeof quotaAccount
+    values: LocalWindowValue[]
+  } | null>(null)
+  useEffect(() => {
+    if (!supported || !engine || !bridge?.localWindowValues) return
+    const ranges = JSON.parse(windowRangeKey) as { from: number; to: number }[]
+    if (!ranges.length) return
+    let cancelled = false
+    bridge
+      .localWindowValues(engine, ranges)
+      .then(values => {
+        if (!cancelled) setWindowData({ key: windowRangeKey, engine, account: quotaAccount, values })
+      })
+      .catch(() => {
+        if (!cancelled) setWindowData(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [supported, engine, quotaAccount, windowRangeKey, version])
+
   return useMemo(() => {
     if (!supported || !quota) return null
     const out: Record<string, WindowEstimate> = {}
+    const ranges = JSON.parse(windowRangeKey) as { id: string; from: number; to: number }[]
     for (const e of windows) {
       const est = windowEstimate(
         e,
@@ -72,10 +118,19 @@ export function useQuotaEstimate(
         quota.status === 'ok' && !quota.pending ? quotaWindowObservedAt(quota, e.id) : null,
         quotaObservations.forWindow(quota, e.id),
       )
-      if (est) out[e.id] = est
+      if (!est) continue
+      const index = ranges.findIndex(r => r.id === e.id)
+      const range = ranges[index]
+      const value =
+        windowData?.key === windowRangeKey && windowData.engine === engine && windowData.account === quotaAccount
+          ? windowData.values[index]
+          : undefined
+      if (range && value && e.resetsAt !== null)
+        est.money = forecastWindowMoney(value, range.from, range.to, e.resetsAt, est)
+      out[e.id] = est
     }
     return { windows: out, month: data && data.engine === engine ? monthValue(data.models) : null }
-  }, [supported, data, engine, quota, windows, now])
+  }, [supported, data, engine, quota, windows, now, windowRangeKey, windowData, quotaAccount])
 }
 
 const FEE_KEY = 'pixelsky.quotaFee.'

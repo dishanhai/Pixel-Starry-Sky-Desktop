@@ -44,6 +44,7 @@ import { ProjectImport } from '../features/sidebar/ProjectImport'
 import { WslCheckCard } from '../features/machines/WslCheckCard'
 import { WhatsNewDialog } from '../features/update/WhatsNewDialog'
 import { MachineStatus } from '../features/machines/MachineStatus'
+import { NativeChatPage } from '../features/chatgpt/NativeChatPage'
 import { showWorkbench, usePage } from '../features/layout/page'
 import { ChannelsPage } from '../features/channels/ChannelsPage'
 import { TaskBoardPage } from '../features/board/TaskBoardPage'
@@ -130,7 +131,7 @@ export function App() {
       480,
       onWorkbench
         ? windowWidth - SESSION_MIN_WIDTH - (panelOpen ? panelWidth : 0)
-        : page === 'board'
+        : page === 'board' || page === 'native-chat'
           ? windowWidth - BOARD_MIN_WIDTH
           : windowWidth - 220 - CHANNEL_CENTER_MIN,
     ),
@@ -406,6 +407,7 @@ export function App() {
               </div>
               {page === 'channels' && <ChannelsPage membersShown={membersShown} onToggleMembers={togglePanel} />}
               {page === 'board' && <TaskBoardPage />}
+              <NativeChatPage active={page === 'native-chat'} />
             </div>
           </div>
         </>

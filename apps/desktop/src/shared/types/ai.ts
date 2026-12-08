@@ -49,12 +49,67 @@ export interface AiPromptRequest extends AiChannelRequest {
 export const PROMPT_TEXT_LIMIT = 20_000
 export const PROMPT_CONTEXT_LIMIT = 8_000
 
+export const CONVERSATION_SUMMARY_LIMIT = 64_000
+export interface AiConversationSummaryRequest extends AiChannelRequest {
+  transcript: string
+  partial: boolean
+  uiLanguage: 'zh' | 'en'
+}
+
 export interface AiUsage {
   input: number
   output: number
   cacheRead: number
   cacheWrite: number
 }
+
+/** Version 1 advisory protocol. Only the scheduler can change task state. */
+export const AOSK_ROLES = ['intent', 'plan', 'supervise', 'judge', 'distill', 'review'] as const
+export type AoskRole = (typeof AOSK_ROLES)[number]
+export const AOSK_EVIDENCE_KINDS = ['public', 'toolFailed', 'checkFailed', 'checkPassed', 'approval'] as const
+export interface AoskEvidence {
+  id: string
+  text: string
+  kind?: (typeof AOSK_EVIDENCE_KINDS)[number]
+}
+export interface AoskModelRequest extends AiChannelRequest {
+  role: AoskRole
+  goal: string
+  language: 'zh' | 'en'
+  evidence: AoskEvidence[]
+}
+export const AOSK_ENTRY_KINDS = [
+  'goal',
+  'constraint',
+  'proposal',
+  'stage',
+  'risk',
+  'progress',
+  'verified',
+  'failure',
+  'decision',
+  'pending',
+] as const
+export interface AoskEntry {
+  finding?: {
+    category: string
+    severity: 'low' | 'medium' | 'high' | 'critical'
+    impact: string
+    recommendation: string
+    needsUser: boolean
+  }
+  kind: (typeof AOSK_ENTRY_KINDS)[number]
+  text: string
+  evidenceIds: string[]
+  confidence: number
+  origin: 'model' | 'record'
+}
+export type AoskModelResult =
+  | ({ ok: true; version: 1; entries: AoskEntry[] } & Pick<
+      Extract<AiCommitResult, { ok: true }>,
+      'model' | 'usage' | 'groupId' | 'chargeable'
+    >)
+  | Extract<AiCommitResult, { ok: false }>
 
 /**
  * 出错的原因（界面按它给说法和按钮）：

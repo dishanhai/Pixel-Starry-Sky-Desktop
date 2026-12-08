@@ -69,6 +69,7 @@ import { CodexAdapter } from '../codex'
 import { PixelAdapter } from '../pixel'
 import { OmpAdapter } from '../omp'
 import { AntigravityAdapter } from '../antigravity'
+import { OpenCodeAdapter } from '../opencode'
 import { DotAdapter } from '../dot'
 import { supportsChatGptDot } from '@pixelsky/protocol'
 import { Store, type IdleReleaseMinutes } from '../store'
@@ -179,6 +180,7 @@ export class EngineHost {
             modelDetails: () => settings.modelDetails(),
             advisorPublicMetadata: settings.advisorPublicMetadata(),
             inputPrediction: o.inputPrediction,
+            sharedHost: o.codexSharedHost,
             autoReviewModel: o.autoReviewModel,
             steeringValidated: true,
           }
@@ -217,6 +219,11 @@ export class EngineHost {
           return supportsChatGptDot(credentials?.plan) ? credentials : null
         },
         fetch: opts.fetch,
+      }),
+      opencode: new OpenCodeAdapter({
+        overridePath: () => settings.file.paths.opencode ?? null,
+        extraEnv: () => settings.file.env.opencode ?? {},
+        systemProxy: () => opts.systemProxy?.('opencode') ?? null,
       }),
       antigravity: new AntigravityAdapter({
         overridePath: () => settings.file.paths.antigravity ?? null,
@@ -587,6 +594,12 @@ export class EngineHost {
     const adapter = this.ctx.adapters.dot
     if (!(adapter instanceof DotAdapter)) throw new Error('Dot unavailable')
     return adapter.readDotReceipt(account, target, signal)
+  }
+
+  dotFileInfo(account: string, target: { id: string; threadId: string }, fileId: string, signal?: AbortSignal) {
+    const adapter = this.ctx.adapters.dot
+    if (!(adapter instanceof DotAdapter)) throw new Error('Dot unavailable')
+    return adapter.fileInfo(account, target, fileId, signal)
   }
 
   downloadDotFile(account: string, target: { id: string; threadId: string }, fileId: string, signal?: AbortSignal) {
@@ -1162,6 +1175,10 @@ export class EngineHost {
   // -------------------------------------------------------------------------
   // 用量与调用记录（docs/ui/usage.md §6.2）
   // -------------------------------------------------------------------------
+
+  localWindowValues(engine: string, ranges: readonly { from: number; to: number }[]) {
+    return this.m.usage.localWindowValues(engine, ranges)
+  }
 
   usageSummary(q: UsageQuery): UsageSummary {
     return this.m.usage.usageSummary(q)

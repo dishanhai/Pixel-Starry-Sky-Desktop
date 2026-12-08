@@ -1,5 +1,5 @@
 // 推理强度菜单的图标条有哪几格、每格的说明（docs/ui/effort-menu-strip.md）
-import { Brain, ListChecks, Rocket, Sparkles, Timer, Zap, type LucideIcon } from 'lucide-react'
+import { Brain, ClipboardList, ListChecks, Rocket, Sparkles, Timer, Zap, type LucideIcon } from 'lucide-react'
 import type { ComposerController } from '@/features/engine'
 import { tr } from '@/i18n/core'
 import type { Speed } from './speedHold'
@@ -12,7 +12,7 @@ export interface HelpText {
 }
 
 export interface EffortSwitch {
-  id: 'ultracode' | 'fast' | 'thinking' | 'cache' | 'check'
+  id: 'ultracode' | 'fast' | 'thinking' | 'cache' | 'check' | 'plan'
   icon: LucideIcon
   short: string
   tone: 'accent' | 'ultracode' | 'warn'
@@ -60,6 +60,7 @@ export function effortSwitches(
   check: { on: boolean; set: (on: boolean) => void } | null,
   /** 这一轮跑着时改了缓存时长：下一条消息才生效 */
   cachePending = false,
+  plan?: { on: boolean; set: (on: boolean) => void },
 ): EffortSwitch[] {
   const list: EffortSwitch[] = []
   const omp = live.effortEngine === 'omp'
@@ -131,6 +132,12 @@ export function effortSwitches(
       spare: [],
       set: check.set,
     })
+  if (plan) list.push({
+    id: 'plan', icon: ClipboardList, short: tr('planMode.chip'), tone: 'accent',
+    on: plan.on, blocked: false, pending: false,
+    help: { title: tr('engine.labels.planMode'), text: tr('engine.labels.readOnlyProposePlan') },
+    spare: [], set: plan.set,
+  })
   return list
 }
 

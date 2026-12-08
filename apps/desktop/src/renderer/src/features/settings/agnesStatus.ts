@@ -1,5 +1,4 @@
-// Agnes 派遣最近一次的检查结果（docs/ui/codex-subagent-model.md §11.5）：引擎放在会话 flags.agnes 里，
-// 「建议」档没用上时不进对话，输入框旁小灰标和设置卡状态行都按这里的说法
+// 从当前会话 flags 读取 Agnes 派遣和回执的检查结果。
 import type { AgnesIssue, SessionSnapshot } from '@pixelsky/protocol'
 import { tr } from '@/i18n/core'
 
@@ -10,8 +9,10 @@ export function agnesIssueText(issue: AgnesIssue): string {
   switch (issue.kind) {
     case 'foreign':
       return tr('agnesStatus.foreign', { p0: issue.location ?? '?' })
-    case 'hooks':
-      return tr('agnesStatus.hooks')
+    case 'hooks': {
+      const hook = tr(issue.hookPhase === 'receipt' ? 'agnesStatus.receiptHook' : 'agnesStatus.dispatchHook')
+      return tr(`agnesStatus.hookState.${issue.hookState ?? 'untrusted'}`, { hook })
+    }
     case 'settings':
       return tr('agnesStatus.settings')
     case 'route':

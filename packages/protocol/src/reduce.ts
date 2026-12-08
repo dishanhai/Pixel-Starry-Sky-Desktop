@@ -104,8 +104,11 @@ export function reduce(s: SessionSnapshot, e: EngineEvent): SessionSnapshot {
           ? { context: { ...s.context, stale: true, diagnosticStale: true } }
           : {}),
       }
-    case 'turn_started':
-      return { ...s, turnId: e.turnId, execution: e.execution ?? null, retry: null, compaction: null }
+    case 'turn_started': {
+      const next = { ...s, turnId: e.turnId, execution: e.execution ?? null, retry: null, compaction: null }
+      delete next.liveTurnUsage
+      return next
+    }
     case 'execution':
       return { ...s, execution: e.settings }
     case 'queue':
@@ -148,6 +151,8 @@ export function reduce(s: SessionSnapshot, e: EngineEvent): SessionSnapshot {
       return { ...s, pending: s.pending.filter(p => p.requestId !== e.requestId) }
     case 'usage':
       return { ...s, usage: e.usage }
+    case 'live_turn_usage':
+      return s.turnId === e.turnId ? { ...s, liveTurnUsage: e.usage } : s
     case 'flags':
       return { ...s, flags: e.flags }
     case 'tasks':
@@ -169,7 +174,7 @@ export function reduce(s: SessionSnapshot, e: EngineEvent): SessionSnapshot {
     case 'turn_completed': {
       const status: ItemStatus =
         e.outcome === 'interrupted' ? 'interrupted' : e.outcome === 'failed' ? 'failed' : 'completed'
-      return {
+      const next: SessionSnapshot = {
         ...s,
         turnId: null,
         retry: null,
@@ -178,6 +183,8 @@ export function reduce(s: SessionSnapshot, e: EngineEvent): SessionSnapshot {
         pending: [],
         items: s.items.some(x => settle(x, status) !== x) ? s.items.map(x => settle(x, status)) : s.items,
       }
+      delete next.liveTurnUsage
+      return next
     }
   }
 }

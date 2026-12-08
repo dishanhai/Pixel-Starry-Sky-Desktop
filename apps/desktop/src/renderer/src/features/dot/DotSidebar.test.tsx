@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nProvider } from '@/i18n/I18nProvider'
 import { DotNavGroup } from './DotSidebar'
+vi.mock('./DotQuotaPanel', () => ({ DotQuotaPanel: () => null }))
 const state = vi.hoisted(() => ({
   eligible: true,
   loading: false,

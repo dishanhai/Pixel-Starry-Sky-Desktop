@@ -7,6 +7,8 @@ import { baseUrl, cloudRouteInfo } from '../account/account'
 import * as ipc from '../ipc/guard'
 import { logger } from '@pixelsky/engine'
 import { WhatsNewStore, whatsNewPatch } from './whats-new'
+import { initNativeChat } from '../chatgpt/native-chat'
+import { openChatGptDesktop } from './chatgpt-desktop'
 
 export const REPO_URL = 'https://github.com/xiaoheoxo/Pixel-Starry-Sky-Desktop'
 
@@ -44,6 +46,8 @@ async function open(link: AppLink): Promise<void> {
       if (err) throw new Error(`打不开数据目录：${err}`)
       return
     }
+    case 'chatgpt-desktop':
+      return openChatGptDesktop()
     case 'repo':
       return shell.openExternal(REPO_URL)
     case 'auth':
@@ -58,6 +62,7 @@ async function open(link: AppLink): Promise<void> {
 }
 
 export function initAppInfo(): void {
+  initNativeChat()
   const deny = { deny: '不允许的调用方' }
   ipc.handle('app:info', () => appInfo(), deny)
   ipc.handle(
@@ -69,7 +74,8 @@ export function initAppInfo(): void {
         link !== 'auth' &&
         link !== 'register' &&
         link !== 'releases' &&
-        link !== 'issues'
+        link !== 'issues' &&
+        link !== 'chatgpt-desktop'
       )
         throw new Error('未知的链接')
       return open(link)

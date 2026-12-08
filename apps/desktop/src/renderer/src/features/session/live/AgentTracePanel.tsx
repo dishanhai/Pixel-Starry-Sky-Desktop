@@ -1,6 +1,7 @@
 import { AgnesModelBadge } from './AgnesModelBadge'
 import { translateMessage } from '../../../i18n/core'
 import { useI18n } from '@/i18n/I18nProvider'
+import { MemoryCitations } from './MemoryReceipts'
 import { tr, type TranslationKey } from '../../../i18n/core'
 // 智能体追踪面板（docs/engines.md §15.4，参考 JuCode AgentRunsPanel）：
 // 会话主区右侧的抽屉。总览：每个多智能体编排一节（按阶段折叠，阶段一行带圆点，docs/ui/agent-trace-phases.md），
@@ -186,6 +187,7 @@ function AgentRow({
     files > 0 && tr(files === 1 ? 'session.changes.agentFile' : 'session.changes.agentFiles', { n: files }),
     a.type,
     showModel && shortModel(a.model),
+    a.effort && effortLabel(a.effort),
     a.modelSource === 'chosen' && tr('subagent.box.chosen'),
     a.outsideGroup && tr('subagent.box.outsideGroup'),
   ]
@@ -218,7 +220,7 @@ function AgentRow({
             </span>
           )}
         </span>
-        {(a.modelSource === 'agnes' || a.modelSource === 'agnes-match') && (
+        {(a.modelSource === 'agnes' || a.modelSource === 'agnes-match' || a.modelSource === 'agnes-unadopted') && (
           <span className="w-fit">
             <AgnesModelBadge source={a.modelSource} />
           </span>
@@ -654,7 +656,7 @@ function TranscriptItem({ item }: { item: Item }) {
     case 'user':
       return <UserBubble item={item} />
     case 'assistant':
-      return <Markdown text={item.text} />
+      return <><Markdown text={item.text} /><MemoryCitations entries={item.memoryCitations} /></>
     case 'reasoning':
       return <ReasoningBlock item={item} />
     case 'command':
@@ -869,9 +871,15 @@ function AgentFocus({
         {tr('session.live.AgentTracePanel.backToList')}{' '}
       </button>
       <div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <StateIcon state={agent.state} />
           <span className="min-w-0 truncate text-section font-semibold text-fg">{agent.label || agent.id}</span>
+          {agent.effort && (
+            <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-label text-fg-secondary">
+              {effortLabel(agent.effort)}
+            </span>
+          )}
+          <AgnesModelBadge source={agent.modelSource} />
         </div>
         <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 pl-6 text-meta text-fg-muted tabular-nums">
           {run && <span>{run.name || run.description}</span>}
@@ -880,7 +888,6 @@ function AgentFocus({
               {[
                 agent.type,
                 shortModel(agent.model),
-                agent.effort ? effortLabel(agent.effort) : '',
                 agent.modelSource === 'chosen' && tr('subagent.box.chosen'),
                 agent.outsideGroup && tr('subagent.box.outsideGroup'),
               ]
@@ -888,7 +895,6 @@ function AgentFocus({
                 .join(' · ')}
             </span>
           )}
-          <AgnesModelBadge source={agent.modelSource} />
           <span>{RUN_STATE_LABEL[s]}</span>
           <span>{formatDuration(elapsed(agent, s, now))}</span>
           <span>{formatCount(agent.tokens)} tokens</span>

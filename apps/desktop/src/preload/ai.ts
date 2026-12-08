@@ -1,4 +1,6 @@
 import type { AiCommitRequest, AiCommitResult, AiMemberDraftResult, AiPromptRequest } from '../shared/types/ai'
+import type { AoskModelRequest, AoskModelResult } from '../shared/types/ai'
+import type { AiConversationSummaryRequest } from '../shared/types/ai'
 import type { AiInlineEditRequest, AiReviewRequest, AiReviewResult } from '../shared/types/ai'
 import type { ReviewsChange, SessionReviews, TurnReview } from '../shared/types/ai'
 
@@ -14,9 +16,11 @@ export interface ReviewsBridge {
 
 /** AI 写提交信息（docs/ui/ai-commit-codex-warnings-history.md §2） */
 export interface AiBridge {
+  aosk(request: AoskModelRequest): Promise<AoskModelResult>
   commitMessage(request: AiCommitRequest): Promise<AiCommitResult>
   /** 优化提示词（docs/ui/prompt-optimize.md）：结果的 message 是改写后的全文 */
   optimizePrompt(request: AiPromptRequest): Promise<AiCommitResult>
+  summarizeConversation(request: AiConversationSummaryRequest): Promise<AiCommitResult>
   /** 行内改写（docs/ui/coding-tier2.md §6）：结果的 message 是替换选区的代码 */
   inlineEdit(request: AiInlineEditRequest): Promise<AiCommitResult>
   /** 一句话建成员（docs/ui/channels-member-quickstart-memory.md §A）：text 是那句话，context 是可选项 */

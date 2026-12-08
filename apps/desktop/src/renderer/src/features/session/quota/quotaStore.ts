@@ -213,6 +213,13 @@ export function useQuotaSnapshot(provider: EngineQuotaProvider, account?: string
   return snapshot.quota
 }
 
+/** Observe the existing provider feed without changing the account selected by the main quota UI. */
+export function useObservedQuota(provider: EngineQuotaProvider): AccountQuota | null {
+  const quota = useSyncExternalStore(subscribe, () => entries[provider]?.quota ?? null, () => null)
+  useEffect(() => { void peekQuota(provider) }, [provider])
+  return quota
+}
+
 export interface QuotaSource {
   quota: AccountQuota | null
   /** 正在读取（可能同时有旧数据） */

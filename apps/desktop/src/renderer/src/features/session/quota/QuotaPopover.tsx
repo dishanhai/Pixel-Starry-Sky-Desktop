@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { QuotaProvider } from '@pixelsky/protocol'
 import { tr } from '@/i18n/core'
@@ -26,6 +26,7 @@ const REFRESHED_MS = 1500
 export function QuotaPopover({
   provider,
   source,
+  usageDetails,
   anchor,
   now,
   onClose,
@@ -33,6 +34,7 @@ export function QuotaPopover({
 }: {
   provider: QuotaProvider
   source: QuotaSource
+  usageDetails?: ReactNode
   anchor: RefObject<HTMLButtonElement | null>
   now: number
   onClose: () => void
@@ -113,6 +115,7 @@ export function QuotaPopover({
           openRightTab('overview')
         }}
         provider={provider}
+        usageDetails={usageDetails}
         quota={source.quota}
         loading={source.loading}
         refreshed={refreshed}

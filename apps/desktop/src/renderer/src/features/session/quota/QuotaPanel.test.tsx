@@ -130,6 +130,17 @@ describe('ChatGPT', () => {
     windows: [win(300, 27, at(18, 12)), win(10_080, 54, at(11, 20, 1))],
     extras: { credits: { hasCredits: true, unlimited: false, balance: 120 } },
   })
+  it('keeps usage windows visible but collapses optional controls by default', () => {
+    const html = render({ q: { ...q, extras: {
+      ...q.extras, resetCredits: { available: 1, credits: null },
+    } } })
+    expect(html).toContain('role="progressbar"')
+    for (const kind of ['forecast', 'reset', 'credits']) {
+      const fold = html.match(new RegExp(`<details[^>]*data-quota-fold="${kind}"[^>]*>`))?.[0]
+      expect(fold).toBeDefined()
+      expect(fold).not.toMatch(/\sopen(?:=|\s|>)/)
+    }
+  })
   it('两张卡片 + 点数在「其它」里', () => {
     const html = render({ q })
     expect(html).toContain('ChatGPT 账号额度')
@@ -137,7 +148,8 @@ describe('ChatGPT', () => {
     expect(html).toContain('Codex 额度点数')
     expect(html).toContain('剩余 120')
     expect(html).toContain('href="https://chatgpt.com/codex/settings/usage"')
-    expect(html).toContain('在 ChatGPT 查看')
+    expect(html).toContain('管理额度')
+    expect(html).toContain('data-subscription-credits')
   })
   it('只有一个窗口：一张铺满', () => {
     const html = render({ q: quota({ provider: 'chatgpt', plan: 'free', windows: [win(10_080, 36, at(8, 0, 3))] }) })
@@ -156,9 +168,23 @@ describe('ChatGPT', () => {
     expect(html).toContain('grid-cols-1')
     expect(html).toContain('2,480')
     expect(html).toContain('>剩余</small>')
-    expect(html).toContain('没有 5 小时 / 每周上限，点数用完前都能用')
+    expect(html).toContain('达到套餐使用上限后，可用点数可继续用于 Work 和 Codex。')
     expect(html).not.toContain('role="progressbar"')
   })
+})
+
+it('shows zero add-on credits separately from the weekly allowance and never invents a missing balance', () => {
+  const q = quota({ provider: 'chatgpt', plan: 'pro', windows: [win(10_080, 46, at(12, 43, 3))] })
+  const html = render({
+    q: { ...q, extras: { credits: { hasCredits: false, unlimited: false, balance: 0 } } },
+  })
+  expect(html).toContain('剩 54%')
+  expect(html).toMatch(/data-subscription-credits[^]*?剩余 0/)
+  expect(html).not.toContain('余额未返回')
+  expect(render({ q })).toMatch(/data-subscription-credits[^]*?余额未返回/)
+  expect(render({ q: { ...q, extras: { credits: { hasCredits: false, unlimited: false, balance: null } } } })).toMatch(
+    /data-subscription-credits[^]*?无可用点数/,
+  )
 })
 
 describe('平台', () => {
@@ -415,12 +441,21 @@ it('shows each supported forecast in its own row without duplicating it in the a
     estimate: {
       windows: {
         five_hour: { elapsed: 0.45, projected: 63, emptyAt: null, basis: 'recent', budget: null },
-        seven_day: { elapsed: 0.65, projected: 100, emptyAt: at(16, 45), basis: 'window', budget: null },
+        seven_day: {
+          elapsed: 0.65,
+          projected: 100,
+          emptyAt: at(16, 45),
+          basis: 'window',
+          budget: null,
+          money: { observedUsd: 145, projectedUsd: 235, partial: false },
+        },
       },
       month: null,
     },
   })
   expect(count(html, 'data-quota-forecast=')).toBe(2)
+  expect(html).toMatch(/data-quota-forecast="seven_day"[^]*?预计用完时 API 等值[^]*?\$235/)
+  expect(html.match(/data-quota-forecast="five_hour"[^]*?<\/li>/)?.[0]).not.toContain('$235')
   expect(html).toMatch(/data-quota-forecast="five_hour"[^]*?5 小时预测[^]*?预计恢复时剩 37%/)
   expect(html).toMatch(/data-quota-forecast="seven_day"[^]*?周限预测[^]*?粗估：预计 16:45 用完/)
   expect(count(html, '预计恢复时剩 37%')).toBe(1)

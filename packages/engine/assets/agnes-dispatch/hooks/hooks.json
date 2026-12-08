@@ -2,13 +2,26 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^(collaboration[.:]?)?(spawn_agent|Agent)$",
+        "matcher": "^((collaboration[.:])?(spawn_agent|Agent)|collaborationspawn_agent)$",
         "hooks": [
           {
             "type": "command",
             "command": "node -e \"require(require('node:path').join(process.env.PLUGIN_ROOT,'hooks','route.cjs')).main()\"",
             "timeout": 20,
             "statusMessage": "Agnes is evaluating the delegated task"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^((collaboration[.:])?(spawn_agent|Agent)|collaborationspawn_agent)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"require(require('node:path').join(process.env.PLUGIN_ROOT,'hooks','route.cjs')).main()\" receipt",
+            "timeout": 3,
+            "statusMessage": "Agnes is confirming the dispatched model"
           }
         ]
       }

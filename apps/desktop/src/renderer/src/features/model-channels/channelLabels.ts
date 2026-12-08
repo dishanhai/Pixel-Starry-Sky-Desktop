@@ -5,6 +5,7 @@ import { AUTH_ENGINE, isAuthChannel, type AuthChannel, type ChannelId, type Chan
 import { planInfo, type PlanProvider } from './plans'
 
 export const CHANNEL_NUMBER: Record<ChannelId, string> = {
+  opencode: '⑦',
   dot: '④',
   platform: '①',
   claude: '②',
@@ -14,6 +15,7 @@ export const CHANNEL_NUMBER: Record<ChannelId, string> = {
 }
 /** 小方块里的编号（菜单分组标题、设置卡片） */
 export const CHANNEL_DIGIT: Record<ChannelId, string> = {
+  opencode: '7',
   dot: '4',
   platform: '1',
   claude: '2',
@@ -83,7 +85,7 @@ export function authChannelSub(
 
 /** 通道不能用时的一句话；能用时为 null */
 export function channelStateText(channel: ChannelId, state: ChannelState): string | null {
-  const engine = isAuthChannel(channel) ? ENGINES[AUTH_ENGINE[channel]].name : ''
+  const engine = channel === 'opencode' ? ENGINES.opencode.name : isAuthChannel(channel) ? ENGINES[AUTH_ENGINE[channel]].name : ''
   switch (state.kind) {
     case 'ready':
       return null

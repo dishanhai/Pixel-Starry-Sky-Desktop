@@ -1,5 +1,4 @@
-// 输入框旁「Agnes 没用上」小灰标（docs/ui/codex-subagent-model.md §11.5）：「建议」档没用上时不进对话，
-// 只在这里提一下；点开「设置 › 子智能体」看原因和修法。「强制」档没起来照样报错停下，这里也亮
+// 在输入框直接提示 Agnes 异常；折叠工具栏也保留。详情在「设置 › 子智能体」。
 import { useEngineState } from '@/features/engine'
 import { useSettings } from '@/features/settings/SettingsProvider'
 import { agnesIssueText } from '@/features/settings/agnesStatus'
@@ -15,12 +14,13 @@ export function AgnesChip({ sessionId }: { sessionId: string | null }) {
     <button
       type="button"
       data-agnes-chip={issue.kind}
+      aria-label={agnesIssueText(issue)}
       title={tr('agnesStatus.chipTitle', { p0: agnesIssueText(issue) })}
       onClick={() => settings.openSettings('subagents')}
-      className="press no-drag inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-hover px-2 text-meta text-fg-muted hover:text-fg"
+      className="press no-drag inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-warn/10 px-2 text-meta text-warn hover:bg-warn/20"
     >
       <span aria-hidden className="size-1.5 rounded-full bg-warn" />
-      {tr('agnesStatus.chip')}
+      {tr(issue.kind === 'hooks' ? 'agnesStatus.hookChip' : 'agnesStatus.chip')}
     </button>
   )
 }

@@ -34,6 +34,7 @@ export type EngineEvent =
   | { type: 'approval_request'; request: ApprovalRequest }
   | { type: 'approval_resolved'; requestId: string }
   | { type: 'usage'; usage: Usage }
+  | { type: 'live_turn_usage'; turnId: string; usage: TurnUsage }
   /** 引擎报告的运行时能力（例如当前模型能不能开 Ultracode） */
   | { type: 'flags'; flags: SessionFlags }
   /** 后台任务列表变了（整个列表） */
@@ -114,6 +115,8 @@ export interface AgnesIssue {
   kind: 'foreign' | 'hooks' | 'settings' | 'route' | 'setup'
   location?: string
   message?: string
+  hookPhase?: 'dispatch' | 'receipt'
+  hookState?: 'modified' | 'untrusted' | 'disabled' | 'missing' | 'unavailable'
 }
 
 /** 一个会话在界面上需要的全部状态 */
@@ -134,6 +137,8 @@ export interface SessionSnapshot {
   items: Item[]
   pending: ApprovalRequest[]
   usage: Usage | null
+  /** Latest provider-reported usage for the active turn; never a settlement record. */
+  liveTurnUsage?: TurnUsage
   flags: SessionFlags
   tasks: BackgroundTask[]
   subagents: SubagentStatus[]

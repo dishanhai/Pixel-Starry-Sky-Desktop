@@ -17,6 +17,8 @@ import {
   sampleFields,
   summarizeProcesses,
   systemMemory,
+  workspaceCpuPoint,
+  workspaceSample,
   type MemorySample,
 } from './memory'
 
@@ -348,4 +350,25 @@ describe('界面内存分项（docs/memory-tier2.md §2）', () => {
     next.renderer = renderer({ native: { v8UsedMb: 500, blinkAllocMb: 400 } })
     expect(t.push(next, MIN).write).toBe(false)
   })
+})
+
+it('reports local workspace CPU only after two matching observations', () => {
+  const sample: MemorySample = {
+    at: 3000,
+    renderer: renderer({ terminals: 4 }),
+    processes: { renderer: { workingSetMb: 120 }, otherMb: 0 },
+    system: { totalMb: 16000, freeMb: 5000, freePct: 31 },
+    main: { heapUsedMb: 10, rssMb: 80 },
+    engine: { runtimes: 2, processes: 3, running: 1 },
+  }
+  const point = (at: number, pid: number, main: number, renderer: number) => workspaceCpuPoint([
+    { pid: process.pid, type: 'Browser', cpu: { cumulativeCPUUsage: main }, memory: { workingSetSize: 81920 } },
+    { pid, type: 'Tab', cpu: { cumulativeCPUUsage: renderer }, memory: { workingSetSize: 122880 } },
+  ], pid, at)
+  const current = point(3000, 200, 8, 4)
+  expect(workspaceSample(sample, current, undefined)).toMatchObject({ browserCpu: null, rendererCpu: null })
+  expect(workspaceSample(sample, current, point(1000, 200, 7, 3.5))).toMatchObject({
+    browserCpu: 50, rendererCpu: 25, rendererWorkingSetMb: 120, localEngineProcesses: 3, mountedTerminalViews: 4,
+  })
+  expect(workspaceSample(sample, current, point(1000, 201, 9, 3.5))).toMatchObject({ browserCpu: null, rendererCpu: null })
 })

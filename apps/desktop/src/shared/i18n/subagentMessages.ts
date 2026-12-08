@@ -14,7 +14,8 @@ export const subagentMessages = {
   'subagent.box.untitled': { zh: '子任务', en: 'Subagent' },
   'subagent.box.workflow': { zh: '多智能体编排', en: 'Multi-agent workflow' },
   'subagent.box.agents': { zh: '{n} 个智能体', en: '{n} agents' },
-  'subagent.box.agnes': { zh: '采纳 Agnes 建议', en: 'Agnes recommendation used' },
+  'subagent.box.agnes': { zh: 'Agnes 智能派遣', en: 'Dispatched by Agnes' },
+  'subagent.box.agnesUnadopted': { zh: '主模型未采纳派遣建议', en: 'Main model did not use Agnes advice' },
   'subagent.box.agnesMatch': { zh: '符合 Agnes 建议', en: 'Matches Agnes advice' },
   'subagent.box.agnesMatchHint': {
     zh: '实际报告的模型与本轮建议一致，未确认是否由主模型采纳。',

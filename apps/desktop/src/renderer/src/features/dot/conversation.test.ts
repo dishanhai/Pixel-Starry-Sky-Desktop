@@ -163,6 +163,18 @@ describe('dotComposerState', () => {
   const snap = (state: SessionSnapshot['state'], queue: QueuedMessage[] = []) => ({ state, queue })
   const idle = { sending: false, resolving: false }
 
+  it('keeps unsent originals available and distinguishes queuing from remote confirmation', () => {
+    const original = '长文本🧪'.repeat(5_000) + '末尾'
+    const failed = { ...q('failed'), text: original }
+    const accepted = { ...q('failed'), id: 'accepted', delivered: true }
+    const pending = q('running')
+    const state = dotComposerState(snap('running', [failed, accepted, pending, q('queued')]), idle)
+    expect(state.failed).toEqual([failed])
+    expect(state.failed[0].text).toBe(original)
+    expect(state.pending).toEqual([pending])
+    expect(state.queued).toEqual([q('queued')])
+  })
+
   it('Dot 正在回复时不锁发送，排队的消息单独列出', () => {
     const s = dotComposerState(snap('running', [q('running'), q('queued')]), idle)
     expect(s.busy).toBe(false)

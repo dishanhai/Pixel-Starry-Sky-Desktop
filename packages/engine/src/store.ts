@@ -31,6 +31,8 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import type {
+  AgentRun,
+  AgentRuns,
   ContextWindow,
   Effort,
   EngineDefaults,
@@ -120,6 +122,7 @@ export interface EngineOptions {
   autoReviewModel?: string
   /** Codex 输入预测；只存 cheap / same */
   inputPrediction?: 'cheap' | 'same'
+  codexSharedHost?: boolean
   /** Codex 周限快到时自动用重置卡（docs/ui/codex-reset-card.md）；只存开着的 */
   resetCreditAuto?: { threshold: number; minLeftHours: number; perWeek: number }
   /** 自动用过的：哪个周期（周限恢复时间，毫秒）用了几张；换周期从 0 算 */
@@ -792,6 +795,38 @@ export class Store {
     if (!context) return rmSync(file, { force: true })
     mkdirSync(dir, { recursive: true })
     writeJson(file, context)
+  }
+
+  /** Keep confirmed dispatches and observed conflicts, not inferred model matches. */
+  saveAgnesDispatches(record: Pick<SessionRecord, 'id' | 'engine' | 'engineSessionId'>, agents: readonly AgentRun[]): void {
+    if (record.engine !== 'codex' || !record.engineSessionId || !agents.length) return
+    const dir = this.sessionDir(record.id)
+    const file = join(dir, 'agnes-dispatch.json')
+    const receipts = { ...readJson<Record<string, string | { model: string }>>(file) }
+    for (const agent of agents) {
+      const key = record.engineSessionId + ':' + agent.id
+      if (agent.modelSource === 'agnes' && agent.model) receipts[key] = agent.model
+      else if (agent.modelSource === 'agnes-unadopted' && agent.model) receipts[key] = { model: agent.model }
+    }
+    mkdirSync(dir, { recursive: true })
+    writeJson(file, receipts)
+  }
+
+  restoreAgnesDispatches(record: Pick<SessionRecord, 'id' | 'engine' | 'engineSessionId'>, runs: AgentRuns): AgentRuns {
+    if (record.engine !== 'codex' || !record.engineSessionId || !runs.agents.length) return runs
+    const receipts = readJson<Record<string, string | { model: string }>>(join(this.sessionDir(record.id), 'agnes-dispatch.json'))
+    if (!receipts) return runs
+    return {
+      ...runs,
+      agents: runs.agents.map(agent => {
+        const receipt = receipts[record.engineSessionId + ':' + agent.id]
+        if (!agent.model) return agent
+        if (receipt === agent.model) return { ...agent, modelSource: 'agnes' }
+        if (typeof receipt === 'object' && receipt?.model === agent.model)
+          return { ...agent, modelSource: 'agnes-unadopted' }
+        return agent
+      }),
+    }
   }
 
   loadCheckpoints(id: string): unknown {

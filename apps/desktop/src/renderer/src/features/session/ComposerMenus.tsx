@@ -5,6 +5,7 @@ import { tr, translateMessage } from '../../i18n/core'
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import {
   Brain,
+  ClipboardList,
   Check,
   ChevronDown,
   ListChecks,
@@ -14,6 +15,7 @@ import {
   ShieldCheck,
   ShieldOff,
   Sparkles,
+  Target,
   Timer,
   Zap,
   type LucideIcon,
@@ -31,6 +33,8 @@ import { useSessionCheckSwitch } from '@/features/checks/sessionChecks'
 import { effortDiff } from '@/features/engine/effortDefaults'
 import { needsFullConfirm, saferMode } from './fullAccess'
 import { FullAccessConfirm } from './FullAccessConfirm'
+import { useEngineState } from '@/features/engine/store'
+import { goalStatusText } from './GoalBar'
 
 export const PERMISSION_ICON: Record<PermissionMode, LucideIcon> = {
   ask: Shield,
@@ -93,11 +97,15 @@ export function EffortMenu({
   live,
   open: controlled,
   onOpenChange,
+  onGoal,
+  goalDraftBlocked = false,
 }: {
   live: ComposerController
   /** 由外面控制开合（输入框的 /effort 打开它）；不传时自己管 */
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  onGoal?: () => void
+  goalDraftBlocked?: boolean
 }) {
   useI18n()
   const [own, setOwn] = useState(false)
@@ -142,7 +150,12 @@ export function EffortMenu({
   const cacheOn = live.longCacheSupported && live.longCache
   const cachePending =
     live.longCacheSupported && live.running && cacheStart.id === live.sessionId && cacheStart.on !== live.longCache
-  const switches = effortSwitches(live, canCheck ? { on: autoCheck, set: setAutoCheck } : null, cachePending)
+  const plan = live.permissionModes.includes('plan')
+    ? { on: live.planning, set: (on: boolean) => void live.setPlanning(on) }
+    : undefined
+  const goal = useEngineState(s => live.sessionId ? s.snapshots[live.sessionId]?.goal ?? null : null)
+  const goalActive = !!onGoal && goal?.status === 'active'
+  const switches = effortSwitches(live, canCheck ? { on: autoCheck, set: setAutoCheck } : null, cachePending, plan)
   // 开启的会话开关同步显示在按钮上，都用图标：Ultracode 紫色 ✦，Fast / 思考摘要 / 做完自动检查强调色；名字在悬停提示里。
   const fastOn = live.fastSupported && live.fast
   // 跑着的这一轮和开关不一致：图标变橙色，说明还没生效
@@ -155,6 +168,8 @@ export function EffortMenu({
     thinkingOn && tr('session.ComposerMenus.showThinkingSummaries'),
     cacheOn && tr('cache.longTitle'),
     checkOn && tr('checks.auto'),
+    plan?.on && tr('engine.labels.planMode'),
+    goalActive && tr('composer.goalMode'),
   ]
     .filter(Boolean)
     .join(' · ')
@@ -179,7 +194,7 @@ export function EffortMenu({
           {effortLabel(effort)}
         </span>
         {/* 档位后面的小图标和右边的 ▾ 一样大（14、描边 1.5），不然看着比旁边小一号、还往下偏 */}
-        {(ultracode || fastOn || fastPending || thinkingOn || cacheOn || cachePending || checkOn) && (
+        {(ultracode || fastOn || fastPending || thinkingOn || cacheOn || cachePending || checkOn || plan?.on || goalActive) && (
           <span className="flex items-center gap-0.5 text-accent" aria-hidden>
             {ultracode && <Sparkles size={14} strokeWidth={1.5} className="text-ultracode" />}
             {(fastOn || fastPending) &&
@@ -193,6 +208,8 @@ export function EffortMenu({
               <Timer size={14} strokeWidth={1.5} className={cn(cachePending && 'text-warn')} data-long-cache-on />
             )}
             {checkOn && <ListChecks size={14} strokeWidth={1.5} data-auto-check-on />}
+            {plan?.on && <ClipboardList size={14} strokeWidth={1.5} data-plan-on />}
+            {goalActive && <Target size={14} strokeWidth={1.5} data-goal-on />}
           </span>
         )}
         <ChevronDown size={14} strokeWidth={1.5} className="text-fg-muted" />
@@ -246,6 +263,25 @@ export function EffortMenu({
           <p className="text-meta text-fg-muted">{tr('session.ComposerMenus.modelHasNoEffortLevels')}</p>
         )}
         {switches.length > 0 && <SwitchStrip items={switches} />}
+        {onGoal && (
+          <button
+            type="button"
+            data-effort-goal
+            disabled={goalDraftBlocked}
+            title={goalDraftBlocked ? tr('composer.goalMode.draftBlocked') : tr('composer.addTools.goalDetail')}
+            onClick={() => {
+              setOpen(false)
+              onGoal()
+            }}
+            className="mt-2 flex w-full items-center gap-2 rounded-md bg-subtle px-2.5 py-1.5 text-left text-meta hover:bg-hover disabled:opacity-60"
+          >
+            <Target size={15} className={goalActive ? 'text-accent' : 'text-fg-muted'} aria-hidden />
+            <span>{tr('composer.goalMode')}</span>
+            <span className="ml-auto text-label text-fg-muted">
+              {goal ? goalStatusText(goal.status) : tr('composer.goalMode.set')}
+            </span>
+          </button>
+        )}
         {/* 会话里调整只影响这个会话；要改新会话的默认值点这里（GitHub #6） */}
         <div className="mt-2 flex min-h-[calc(var(--text-meta)*1.4+17px)] items-center justify-end border-t border-line-subtle pt-2">
           {live.ultrafast ? (
@@ -361,7 +397,7 @@ export function PermissionMenu({
                   tr('fullAccess.confirm.noAsk'),
                   // Antigravity 没有完全放行（ENGINES.antigravity.caps.permissionModes），走不到这里
                   tr(
-                    `fullAccess.confirm.${engine === undefined || engine === 'antigravity' || engine === 'dot' ? 'claude' : engine}`,
+                    `fullAccess.confirm.${engine === undefined || engine === 'antigravity' || engine === 'dot' || engine === 'opencode' ? 'claude' : engine}`,
                   ),
                   tr(started ? 'fullAccess.confirm.scope' : 'fullAccess.confirm.scopeNew', {
                     p0: PERMISSION_INFO[later].label,

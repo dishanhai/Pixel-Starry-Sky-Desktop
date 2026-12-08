@@ -1,6 +1,6 @@
 // 本机日志：设置 › 日志用（docs/ui/logging.md §4.7）
 import type { LogEntry, LogQuery, LogSettings } from '@pixelsky/protocol'
-import type { RendererMemorySample } from '../shared/types/memory'
+import type { RendererMemorySample, MemorySampleReply } from '../shared/types/memory'
 
 /** 画面停止 / 恢复刷新（docs/ui/logging.md §4.9）：页面量的数，主进程补上窗口状态和各进程内存再写 */
 export interface FrameReport {
@@ -31,5 +31,5 @@ export interface LogBridge {
   /** 画面停止 / 恢复刷新（不占 write 的限额，主进程另有限流） */
   frames(report: FrameReport): void
   /** 内存采样（docs/ui/renderer-memory.md §3.2）：界面的数，主进程补上自己那边的；回复下一次采样的间隔 */
-  sample(sample: RendererMemorySample): Promise<{ intervalMs: number; freeMb?: number }>
+  sample(sample: RendererMemorySample): Promise<MemorySampleReply>
 }

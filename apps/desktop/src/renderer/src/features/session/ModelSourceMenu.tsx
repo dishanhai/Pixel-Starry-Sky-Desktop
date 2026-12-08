@@ -1,3 +1,4 @@
+import { openAiBenchmarkId, publicBenchmarkEvidence, type ModelIqSnapshot } from '@pixelsky/protocol'
 import { scrollInPane } from '@/ui/scrollInPane'
 import { translateMessage } from '../../i18n/core'
 import { useI18n } from '@/i18n/I18nProvider'
@@ -5,7 +6,7 @@ import { tr } from '../../i18n/core'
 // 输入框的模型菜单（docs/ui/model-channels.md §2.3、§2.5）：上面一个跨通道的搜索框，下面按通道分标签页（默认）
 // 或两栏（设置里换，窗格放不下时按标签页），没设置的通道收进「＋」。能换执行者的行右边有下拉。
 // 平台模型的线路在子页里，按倍率从低到高排（docs/ui/source-switch.md §3.2）。
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Check,
   ChevronDown,
@@ -43,6 +44,7 @@ import {
 import { bridge, selfModelLabel, selfModelOptions, useEngineState, type SourceMenuController } from '@/features/engine'
 import { useSettings } from '@/features/settings/SettingsProvider'
 import { useEngineCatalog } from '@/features/engine/catalog'
+import { modelMenuStats, useModelMenuUsage } from './modelMenuStats'
 import { CvpBadge, offersMythos } from '@/features/model-channels/cvp'
 import { requestModelsScroll } from '@/features/settings/models/scroll'
 import {
@@ -88,6 +90,7 @@ import {
   listRows,
   resolveView,
   searchChannels,
+  mergeDotTab,
   splitChannels,
   stepView,
   type MenuLayout,
@@ -159,8 +162,29 @@ export function ModelSourceMenu({
   onRequestChoice: (choice: ChannelChoice) => void
 }) {
   useI18n()
+  const usage = useModelMenuUsage(open)
+  const configs = useEngineState(s => s.config)
   const modelDetails = useEngineState(s => s.modelDetails)
   const cloudModelCatalog = useEngineState(s => s.cloudModelCatalog)
+  const [iq, setIq] = useState<ModelIqSnapshot>()
+  const [iqBusy, setIqBusy] = useState(false)
+  const [iqFailed, setIqFailed] = useState(false)
+  const refreshIq = useCallback(async (force = false) => {
+    if (!bridge?.modelIq) return
+    setIqBusy(true)
+    setIqFailed(false)
+    try {
+      setIq(await bridge.modelIq(force))
+    } catch {
+      setIqFailed(true)
+      setIq(undefined)
+    } finally {
+      setIqBusy(false)
+    }
+  }, [])
+  useEffect(() => {
+    if (open && cloudModelCatalog) void refreshIq()
+  }, [open, cloudModelCatalog, refreshIq])
   const engineId: EngineId = live.engine?.id ?? 'claude'
   const platform = usePlatform(engineId)
   const catalog = usePlatformCatalog()
@@ -169,6 +193,9 @@ export function ModelSourceMenu({
   const codexCatalog = useEngineCatalog('codex')
   const agyCatalog = useEngineCatalog('antigravity')
   const engines = useChannelEngines()
+  const openCodeCatalog = useEngineCatalog('opencode', (open || engineId === 'opencode') &&
+    engines.some(engine => engine.id === 'opencode' && engine.status === 'ready'))
+  const openCodeModels = openCodeCatalog?.models
   const providers = useProviders()
   const prefs = useChannelPrefs()
   const account = useAccount()
@@ -251,6 +278,9 @@ export function ModelSourceMenu({
     current: live.started ? engineId : null,
     platform: catalog,
     selfModels,
+    opencodeModels: openCodeModels?.length
+      ? openCodeModels.map(model => ({ value: model.id }))
+      : undefined,
     providers: menuProviders,
     engines,
     remembered: prefs.executors,
@@ -286,11 +316,14 @@ export function ModelSourceMenu({
     }
   }, [open, cloudModelCatalog, displayKey, displayRefresh])
 
-  const channels = splitChannels(groups, { current: live.channel, started: live.started })
+  const groupsForSearch = splitChannels(groups, { current: live.channel, started: live.started })
+  const channels = mergeDotTab(groupsForSearch)
+  const nestedDot = channels === groupsForSearch ? undefined : groupsForSearch.shown.find(g => g.channel === 'dot')
+  const currentTab = nestedDot && live.channel === 'dot' ? 'chatgpt' : live.channel
   // 弹窗里一律单栏：两栏 640px 比弹窗还宽
   const layout: MenuLayout = !embedded && prefs.menuLayout === 'cols' && fit.cols ? 'cols' : 'tabs'
   const narrow = prefs.menuLayout === 'cols' && !fit.cols
-  const at = resolveView(view, channels, live.channel)
+  const at = resolveView(view, channels, currentTab)
   // 打开菜单、换通道、从线路页回来：已选的模型滚到看得见的地方
   useEffect(() => {
     if (open && page.kind === 'main')
@@ -301,6 +334,8 @@ export function ModelSourceMenu({
     if (open) scrollInPane(list.current?.querySelector('[data-model-row][data-selected]'), 'nearest')
   }, [open, live.model])
   const searching = query.trim() !== ''
+  const pickerLabel = (channel: ChannelId): string =>
+    channel === 'chatgpt' ? tr('modelChannels.tab.chatgpt') : channelLabel(channel)
   /** 标签页只有一个设置好的通道：不要标签栏，信息行写通道名，「添加通道」放底栏 */
   const single = layout === 'tabs' && channels.shown.length === 1
   const route = platform.groups.find(g => g.id === live.groupId)
@@ -348,6 +383,11 @@ export function ModelSourceMenu({
   /** 通道不能用 / 还没设置时的按钮 */
   const fixChannel = (g: ChannelGroupView): void => {
     const fix = channelFix(g.state)
+    if (g.channel === 'opencode') {
+      onOpenChange(false)
+      settings.openSettings('engines')
+      return
+    }
     if (fix === 'signin') void account.login()
     else if (fix === 'retry') void refreshPlatform()
     else if (fix === 'auth' && (isAuthChannel(g.channel) || g.channel === 'dot')) {
@@ -377,7 +417,7 @@ export function ModelSourceMenu({
             : undefined
     return list?.find(m => m.id === model)
   }
-  const detailChannelOf = (c: ChannelId): ModelDetailChannel | null => (c === 'dot' ? null : c)
+  const detailChannelOf = (c: ChannelId): ModelDetailChannel | null => (c === 'dot' || c === 'opencode' ? null : c)
   const rowGuideInfo = (
     c: ChannelId,
     model: string | null | undefined,
@@ -388,6 +428,7 @@ export function ModelSourceMenu({
     if (!dc || !model) return undefined
     const target: ModelDetailTarget = { channel: dc, sourceId, model }
     const detail = channelModelDetail(modelDetails, target)
+    const nativeModel = authCatalogModel(c, model)
     const cloudRef = cloudModelCatalog
       ? (authCatalogModel(c, model)?.cloudReference ??
         displayReferences[model] ??
@@ -396,7 +437,11 @@ export function ModelSourceMenu({
     const guide = modelRoleGuide(model, detail, cloudRef?.description)
     const position = modelPositionLabel(model)
     const price = menuModelPrice(target, detail?.price, currentCloudModelPrice(cloudRef), undefined, priceRef)
-    return { channel: dc, detail, guide, position, price }
+    const windows = configs?.[isAuthChannel(c) ? AUTH_ENGINE[c] : engineId]?.contextWindows
+    const configured = c === 'platform' ? windows?.platform[model] : windows?.self[model]
+    const context = cloudRef?.contextWindow ?? (cloudModelCatalog ? displayReferences[model]?.contextWindow : undefined)
+    const stats = modelMenuStats(model, usage, configured, context, nativeModel?.resolved)
+    return { channel: dc, detail, guide, position, price, stats }
   }
   const rowSourceId = (c: ChannelId, row: ChannelRow): string | null => {
     if (c === 'custom') return row.target.providerId ?? null
@@ -409,7 +454,9 @@ export function ModelSourceMenu({
   const rowTitle = (c: ChannelId, row: ChannelRow): string =>
     c === 'dot'
       ? 'ChatGPT Dot'
-      : c === 'platform'
+      : c === 'opencode'
+        ? selfModelLabel('opencode', row.target.model, openCodeModels)
+        : c === 'platform'
         ? (row.target.model ?? '')
         : c === 'custom'
           ? (providerOf(row)?.name ?? '')
@@ -508,6 +555,10 @@ export function ModelSourceMenu({
     p0: channels.unset.map(g => channelLabel(g.channel)).join('、'),
   })
 
+  const iqFor = (model: string | null) => {
+    const id = model ? openAiBenchmarkId(model) : undefined
+    return id && cloudModelCatalog ? iq?.scores[id] : undefined
+  }
   // 能选的行按显示顺序记下来，键盘 ↑/↓、Enter 用
   const picks: Array<() => void> = []
 
@@ -541,7 +592,15 @@ export function ModelSourceMenu({
           descMono={c === 'custom'}
           guide={info?.guide}
           position={info?.position}
+          iq={c === 'chatgpt' || (c === 'custom' && !multi) ? iqFor(row.target.model) : undefined}
+          evidence={
+            (c === 'chatgpt' || (c === 'custom' && !multi)) && row.target.model
+              ? publicBenchmarkEvidence(row.target.model)
+              : undefined
+          }
+          referenceOnly={c === 'custom'}
           price={info?.price}
+          stats={info?.stats}
           customEdited={!!info?.detail}
           badge={row.selected && longContext ? '1M' : undefined}
           meta={rowMeta(c, row, inSearch)}
@@ -553,7 +612,7 @@ export function ModelSourceMenu({
           onHover={idx >= 0 ? () => setActive(idx) : undefined}
           chip={
             // 授权通道只交给官方工具，不用每行写
-            !isAuthChannel(c) && (
+            !isAuthChannel(c) && c !== 'opencode' && (
               <>
                 <ExecutorChip
                   row={row}
@@ -592,7 +651,11 @@ export function ModelSourceMenu({
                 channel="custom"
                 guide={mInfo?.guide}
                 position={mInfo?.position}
+                iq={iqFor(m.id)}
+                evidence={publicBenchmarkEvidence(m.id)}
+                referenceOnly
                 price={mInfo?.price}
+                stats={mInfo?.stats}
                 customEdited={!!mInfo?.detail}
                 badge={m.id === bareModel && longContext ? '1M' : undefined}
                 selected={m.id === bareModel}
@@ -609,6 +672,16 @@ export function ModelSourceMenu({
   const renderInfo = (g: ChannelGroupView): ReactNode => {
     if (g.state.kind !== 'ready' || g.rows.length === 0) return null
     const c = g.channel
+    if (c === 'opencode') {
+      return (
+        <div data-channel-info={c} className="flex h-[30px] items-center justify-between gap-1.5 px-2 text-label text-fg-muted">
+          <span>{channelLabel(c)}</span>
+          <button type="button" className="rounded px-1.5 py-0.5 hover:bg-hover hover:text-fg" onClick={() => fixChannel(g)}>
+            {tr('modelChannels.menu.manage')}
+          </button>
+        </div>
+      )
+    }
     const a = authAccount(c)
     const [label, onClick]: [string, () => void] =
       c === 'platform'
@@ -626,7 +699,7 @@ export function ModelSourceMenu({
       <div data-channel-info={c} className="flex h-[30px] items-center gap-1.5 px-2 text-label text-fg-muted">
         {single && (
           <>
-            <span className="shrink-0 font-medium text-fg-secondary">{channelLabel(c)}</span>
+            <span className="shrink-0 font-medium text-fg-secondary">{pickerLabel(c)}</span>
             <span className="text-fg-faint">·</span>
           </>
         )}
@@ -871,7 +944,7 @@ export function ModelSourceMenu({
 
   /** 搜索：所有显示的通道里找，按通道分组；同时匹配模型名、ID 与用途说明 */
   const renderSearch = (): ReactNode => {
-    const found = searchChannels(channels, query, (g, row) => {
+    const found = searchChannels(groupsForSearch, query, (g, row) => {
       const info = rowGuideInfo(g.channel, row.target.model, rowSourceId(g.channel, row))
       return [
         rowTitle(g.channel, row),
@@ -883,14 +956,17 @@ export function ModelSourceMenu({
     })
     if (!found.length)
       return <Empty title={tr('modelChannels.menu.noMatch')}>{tr('modelChannels.menu.noMatchHint')}</Empty>
+    const codexHits = nestedDot && found.some(hit => hit.group.channel === 'chatgpt')
+    const dotHits = codexHits ? found.find(hit => hit.group.channel === 'dot') : undefined
     return (
       <>
-        {found.map(({ group, rows }, i) => (
+        {found.filter(hit => hit !== dotHits).map(({ group, rows }, i) => (
           <div key={group.channel}>
             <p className={cn('px-2 pb-0.5 text-label text-fg-muted', i === 0 ? 'pt-1' : 'pt-2')}>
-              {channelLabel(group.channel)}
+              {pickerLabel(nestedDot && group.channel === 'dot' ? 'chatgpt' : group.channel)}
             </p>
             {rows.map(row => renderRow(group, row, true))}
+            {group.channel === 'chatgpt' && dotHits?.rows.map(row => renderRow(dotHits.group, row, true))}
           </div>
         ))}
       </>
@@ -902,11 +978,20 @@ export function ModelSourceMenu({
     if (at === 'add') return renderSetup()
     const g = channels.shown.find(x => x.channel === at)
     if (!g) return null
-    if (isBroken(g)) return renderWarn(g)
+    const dotGroup = g.channel === 'chatgpt' ? nestedDot : undefined
     return (
       <>
-        {withInfo && renderInfo(g)}
-        {renderChannel(g)}
+        {isBroken(g) ? renderWarn(g) : (
+          <>
+            {withInfo && renderInfo(g)}
+            {renderChannel(g)}
+          </>
+        )}
+        {dotGroup && (
+          <section className="mt-1.5 border-t border-line-subtle pt-1" aria-label="ChatGPT Dot" data-dot-under-codex>
+            {isBroken(dotGroup) ? renderWarn(dotGroup) : renderChannel(dotGroup)}
+          </section>
+        )}
       </>
     )
   }
@@ -941,7 +1026,8 @@ export function ModelSourceMenu({
               0,
             )
           : 0
-      return extraRows(g) + folded + (guideLines + expandedLines) * (MODEL_DETAIL_LINE_PX / MENU_ROW)
+      return extraRows(g) + folded + (g.channel === 'chatgpt' && nestedDot ? nestedDot.rows.length + 1 : 0) +
+        (guideLines + expandedLines) * (MODEL_DETAIL_LINE_PX / MENU_ROW)
     }) *
       MENU_ROW +
     4
@@ -1013,7 +1099,7 @@ export function ModelSourceMenu({
   )
 
   const dot = (g: ChannelGroupView, className: string): ReactNode =>
-    g.channel === live.channel && (
+    g.channel === currentTab && (
       <span
         title={tr('modelChannels.menu.current')}
         className={cn('size-[5px] shrink-0 rounded-full', isBroken(g) ? 'bg-warn' : 'bg-accent', className)}
@@ -1089,7 +1175,7 @@ export function ModelSourceMenu({
           <Digit channel={g.channel} className="mt-px" />
           <span className="min-w-0 flex-1">
             <span className={cn('block truncate text-meta', dim(g) ? 'text-fg-faint' : 'text-fg')}>
-              {channelLabel(g.channel)}
+              {pickerLabel(g.channel)}
             </span>
             <span className={cn('block truncate text-label', isBroken(g) ? 'text-warn' : 'text-fg-faint')}>
               {status(g)}
@@ -1156,7 +1242,7 @@ export function ModelSourceMenu({
   const modelText =
     live.channel === 'dot'
       ? 'ChatGPT Dot'
-      : isAuthChannel(live.channel)
+      : isAuthChannel(live.channel) || live.channel === 'opencode'
         ? selfModelLabel(engineId, live.model, ownCatalog?.models)
         : (live.model ?? tr('session.ModelSourceMenu.chooseModel'))
   const channelText =
@@ -1247,6 +1333,31 @@ export function ModelSourceMenu({
           </button>
         ))}
       </div>
+      {cloudModelCatalog && bridge?.modelIq && (
+        <button
+          type="button"
+          data-model-iq-refresh
+          disabled={iqBusy}
+          aria-busy={iqBusy}
+          aria-label={tr('modelChannels.menu.refreshIq')}
+          title={tr(
+            iqBusy
+              ? 'modelChannels.menu.iqLoading'
+              : iqFailed || (iq?.failedSources.length && !Object.keys(iq.scores).length)
+                ? 'modelChannels.menu.iqFailed'
+                : iq?.failedSources.length
+                  ? 'modelChannels.menu.iqCached'
+                  : iq && !Object.keys(iq.scores).length
+                    ? 'modelChannels.menu.iqNoOverlap'
+                    : 'modelChannels.menu.refreshIq',
+          )}
+          onClick={() => void refreshIq(true)}
+          className="flex h-[26px] shrink-0 items-center gap-1 rounded-md px-1.5 text-label text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-50"
+        >
+          <RefreshCw size={11} className={cn(iqBusy && 'motion-safe:animate-spin')} />
+          IQ
+        </button>
+      )}
       <button
         type="button"
         disabled={catalog.loading}

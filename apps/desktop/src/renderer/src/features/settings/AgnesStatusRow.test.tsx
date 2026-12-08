@@ -53,6 +53,19 @@ describe('Agnes 卡上的「最近一次」（docs/ui/codex-subagent-model.md §
     expect(approved).toContain('重新打开 Codex 会话后生效')
   })
 
+  it('单独报告需要重新批准的回执 Hook，保留 /hooks 入口', () => {
+    snapshots = {
+      s: {
+        record: { title: 'Codex' },
+        flags: { agnes: { at: Date.now(), issue: { kind: 'hooks', hookPhase: 'receipt', hookState: 'modified' } } },
+      },
+    }
+    const html = render()
+    expect(html).toContain('Agnes 回执 Hook 已变更，需要重新批准')
+    expect(html).toContain('/hooks')
+    expect(html).not.toContain('Codex 照常干活，只是没有模型建议')
+  })
+
   it('正常：一行绿字', () => {
     snapshots = { s: { record: { title: 'A' }, flags: { agnes: { at: Date.now(), issue: null } } } }
     expect(render()).toContain('最近一次正常')

@@ -69,6 +69,7 @@ export type {
 export type {
   CacheWarning,
   CompactionProgress,
+  CodexCacheCounts,
   ModelTurnUsage,
   RequestCacheUsage,
   RequestRetryState,
@@ -82,6 +83,7 @@ export type {
   ItemKind,
   ItemReview,
   ItemStatus,
+  MemoryCitationEntry,
   NoticeAccountSwitch,
   NoticePlatformFallback,
   NoticeBranchMerge,

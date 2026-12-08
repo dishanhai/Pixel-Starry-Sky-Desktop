@@ -5,6 +5,7 @@ import {
   highlightParts,
   isUnset,
   listRows,
+  mergeDotTab,
   parseMenuLayout,
   resolveView,
   searchChannels,
@@ -37,6 +38,25 @@ const g = (channel: ChannelId, rows: ChannelRow[], state: ChannelState = ready):
 })
 const models = (channel: ChannelId, n: number): ChannelRow[] =>
   Array.from({ length: n }, (_, i) => row(channel, `${channel}-m${i}`))
+
+describe('mergeDotTab', () => {
+  it('keeps one Codex tab and preserves the separate Dot execution target in search', () => {
+    const dot = g('dot', [row('dot', 'Dot', { candidates: ['dot'] })])
+    const chatgpt = g('chatgpt', models('chatgpt', 1))
+    const original = splitChannels([chatgpt, dot, g('custom', models('custom', 1))], { current: 'dot', started: true })
+    const tabs = mergeDotTab(original)
+    expect(tabs.shown.map(group => group.channel)).toEqual(['chatgpt', 'custom'])
+    expect(stepView('chatgpt', tabs, 1)).toBe('custom')
+    expect(searchChannels(original, 'dot', (_g, row) => row.key)[0].rows[0].pick.engine).toBe('dot')
+  })
+
+  it('keeps Dot reachable under Codex even when Codex models are not set up', () => {
+    const dot = g('dot', models('dot', 1))
+    const chatgpt = g('chatgpt', [], { kind: 'auth' })
+    const original = splitChannels([chatgpt, dot], { current: 'dot', started: false })
+    expect(mergeDotTab(original)).toEqual({ shown: [chatgpt], unset: [] })
+  })
+})
 
 describe('parseMenuLayout', () => {
   it('只认 "cols"，其余（含坏数据）都是标签页', () => {

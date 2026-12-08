@@ -3,6 +3,9 @@ import type { Question } from './approval'
 import type { FileAttachment, ImageAttachment, TurnOutcome } from './session'
 import type { TurnUsage } from './usage'
 
+/** A source range reported by Codex, without the memory record's content. */
+export type MemoryCitationEntry = { path: string; lineStart: number; lineEnd: number; note: string }
+
 export type ItemStatus = 'running' | 'completed' | 'failed' | 'declined' | 'interrupted'
 
 /** 显示时去掉的外层 shell（Codex 命令）：line 原始整行，shell 外壳名（小写、无 .exe：powershell / pwsh / bash / sh / zsh / cmd …），extra 引出脚本的开关以外的参数 */
@@ -24,6 +27,8 @@ export interface FileChange {
 }
 
 export interface TodoStep {
+  /** Stable Codex plan key. A dotted key identifies a subtask of its first segment. */
+  taskKey?: string
   text: string
   status: 'pending' | 'in_progress' | 'completed'
 }
@@ -158,7 +163,14 @@ type ItemVariant =
       source?: 'tui'
     }
   /** 助手回复，Markdown；questions 为异步提问（如 Codex request_user_input_async）附带的结构化问题，不阻塞当前轮次 */
-  | { kind: 'assistant'; id: string; text: string; status: ItemStatus; questions?: Question[] }
+  | {
+      kind: 'assistant'
+      id: string
+      text: string
+      status: ItemStatus
+      questions?: Question[]
+      memoryCitations?: MemoryCitationEntry[]
+    }
   /**
    * 思考过程，界面默认折叠。durationMs：引擎算好的思考用时（Codex 的思考条目要等想完才发，界面自己计时只有 0 秒）；
    * 没有时界面按亲眼看到的运行时间算
@@ -197,6 +209,7 @@ type ItemVariant =
       kind: 'tool'
       id: string
       tool: ToolKind
+      memoryAction?: 'read' | 'write'
       /** 原始工具名，例如「Read」「mcp__github__search」 */
       name: string
       /** 一行摘要，例如文件路径、搜索词、网址 */
@@ -236,6 +249,7 @@ type ItemVariant =
       level: 'info' | 'warn' | 'error'
       text: string
       detail?: string | null
+      modelReroute?: { from: string | null; to: string; at: number; turnId: string }
       task?: NoticeTask
       error?: NoticeError
       /** 提示右边的按钮（接着引擎自己的会话：加载更早的 / 补上终端里新聊的 N 轮）；count 是轮数 */

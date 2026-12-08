@@ -49,3 +49,23 @@ export interface NativeMemory {
   cacheFontsMb?: number
   cacheOtherMb?: number
 }
+
+/** An observed local Electron sample, not the remote host or GPU VRAM. */
+export interface LocalWorkspaceSample {
+  at: number
+  browserCpu: number | null
+  rendererCpu: number | null
+  browserRssMb: number
+  rendererWorkingSetMb: number | null
+  systemTotalMb: number
+  systemAvailableMb: number
+  localEngineProcesses: number | null
+  localRunningEngines: number | null
+  mountedTerminalViews: number | null
+}
+
+export interface MemorySampleReply {
+  intervalMs: number
+  freeMb?: number
+  workspace?: LocalWorkspaceSample
+}

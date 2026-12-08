@@ -5,7 +5,11 @@
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import {
+  estimateCost,
+  officialPrice,
+  totalTokens,
   groupByDay,
+  type LocalWindowValue,
   heatmapDays,
   heatmapStart,
   listRecords,
@@ -136,6 +140,26 @@ export class UsageStore {
       parts.push(...cached.days)
     }
     return heatmapDays(parts, q.now)
+  }
+
+  windowValues(engine: string, ranges: readonly { from: number; to: number }[]): LocalWindowValue[] {
+    if (!ranges.length) return []
+    const records = this.load(Math.min(...ranges.map(range => range.from))).filter(
+      row => row.engine === engine && row.route === 'cli' && totalTokens(row) > 0,
+    )
+    return ranges.map(({ from, to }) => {
+      const result: LocalWindowValue = { usd: 0, priced: 0, unpriced: 0 }
+      for (const row of records) {
+        if (row.startedAt < from || row.endedAt > to) continue
+        const usd = estimateCost(row, officialPrice(row.model))
+        if (usd === null) result.unpriced++
+        else {
+          result.usd += usd
+          result.priced++
+        }
+      }
+      return result
+    })
   }
 
   summary(q: UsageQuery): UsageSummary {

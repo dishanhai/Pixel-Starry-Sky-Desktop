@@ -1,4 +1,4 @@
-import type { EngineEvent, Item, QueuedMessage, SessionSnapshot } from '@pixelsky/protocol'
+import type { EngineEvent, Item, SessionSnapshot } from '@pixelsky/protocol'
 import type { DotAttachment, DotChatMessage, DotHistoryPage, DotReadReceipt } from '@pixelsky/engine'
 import type { DotDroppedFile } from '../../../../shared/types/dot-chat'
 
@@ -20,6 +20,7 @@ export interface DotTranscriptRow {
   createdAt: number
   attachments: DotAttachment[]
   native?: true
+  undelivered?: true
   level?: 'info' | 'warn' | 'error'
 }
 
@@ -49,6 +50,7 @@ export function dotTranscript(
         createdAt: at,
         attachments: [],
         ...(item.kind === 'notice' ? { level: item.level } : {}),
+        ...(item.kind === 'user' && item.dismissed ? { undelivered: true } : {}),
       })
   }
   for (const draft of pending) {
@@ -217,9 +219,11 @@ export function dotHistoryUpdate(page: DotHistoryPage, before: string | undefine
 export function dotComposerState(
   snapshot: Pick<SessionSnapshot, 'state' | 'queue'> | null,
   now: { sending: boolean; resolving: boolean },
-): { busy: boolean; replying: boolean; uncertain: QueuedMessage[]; queued: QueuedMessage[] } {
+) {
   const queue = snapshot?.queue ?? []
   const uncertain = queue.filter(q => q.status === 'uncertain')
+  const failed = queue.filter(q => q.status === 'failed' && !q.delivered)
+  const pending = queue.filter(q => !q.delivered && (q.status === 'dispatching' || q.status === 'running'))
   const queued = queue.filter(q => q.status === 'queued' || (q.status === 'delivering' && q.mode === 'guidance'))
   const busy = now.resolving || now.sending || !snapshot || uncertain.length > 0
   const replying =
@@ -228,7 +232,7 @@ export function dotComposerState(
     (now.sending ||
       snapshot.state !== 'idle' ||
       queue.some(q => q.status === 'dispatching' || q.status === 'running' || q.status === 'delivering'))
-  return { busy, replying, uncertain, queued }
+  return { busy, replying, uncertain, queued, failed, pending }
 }
 
 /** Use the observed turn ID so a click cannot be applied to a later reply. */

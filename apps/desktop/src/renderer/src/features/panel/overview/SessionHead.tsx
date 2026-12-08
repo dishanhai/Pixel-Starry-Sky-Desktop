@@ -13,6 +13,8 @@ import { activeStep, currentPlan } from '@/features/session/live/progressData'
 import { useSessionRecord } from './overviewData'
 import { approvalItem, lastTurnDuration } from './overviewModel'
 import { Pill } from './Section'
+import { agnesIssueText } from '@/features/settings/agnesStatus'
+import { useSettings } from '@/features/settings/SettingsProvider'
 
 const NO_PENDING: ApprovalRequest[] = []
 /** 步骤多于这些就不画分段，只写 2/12 */
@@ -44,6 +46,8 @@ function useNowStep(sessionId: string): NowStep | null {
 export function SessionHead({ sessionId, fresh }: { sessionId: string; fresh: boolean }) {
   useI18n()
   const record = useSessionRecord(sessionId, true)
+  const settings = useSettings()
+  const agnes = useEngineState(s => s.snapshots[sessionId]?.flags?.agnes?.issue)
   const state = useEngineState(s => s.snapshots[sessionId]?.state ?? 'idle')
   const pending = useEngineState(s => s.snapshots[sessionId]?.pending) ?? NO_PENDING
   const step = useNowStep(sessionId)
@@ -90,6 +94,20 @@ export function SessionHead({ sessionId, fresh }: { sessionId: string; fresh: bo
         </span>
         {chip}
       </div>
+      {agnes && (
+        <div
+          role="status"
+          className="mt-1 flex min-h-8 items-center gap-2 rounded-xl bg-ov-warn px-2 text-meta text-warn-fg"
+        >
+          <TriangleAlert size={13} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate" title={agnesIssueText(agnes)}>
+            {agnesIssueText(agnes)}
+          </span>
+          <Pill tone="warn" onClick={() => settings.openSettings('subagents')}>
+            {tr('overview.attentionLocate')}
+          </Pill>
+        </div>
+      )}
       {approval ? (
         <div data-overview-now="approval" className={cn(LINE, 'bg-ov-warn text-fg')}>
           <TriangleAlert size={15} strokeWidth={1.6} className="shrink-0 text-warn-fg" />

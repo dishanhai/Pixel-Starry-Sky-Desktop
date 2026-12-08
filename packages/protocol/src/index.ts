@@ -86,7 +86,9 @@ export type {
   ItemKind,
   ItemReview,
   ItemStatus,
+  MemoryCitationEntry,
   MessageInput,
+  CodexCacheCounts,
   ModelTurnUsage,
   OpenedSession,
   PermissionMode,
@@ -257,6 +259,7 @@ export type {
   UsageGroupRow,
   UsageOutcome,
   UsagePage,
+  LocalWindowValue,
   UsageRangeId,
   UsageRecord,
   UsageRoute,
@@ -550,4 +553,12 @@ export type {
   QuotaWindow,
 } from './quota'
 export { QUOTA_WINDOW_MINS, quotaWindowId, quotaWindowObservedAt } from './quota'
-export { supportsChatGptDot } from './dot'
+export { DOT_TEXT_LIMIT, isChatGptProPlan, supportsChatGptDot } from './dot'
+
+export type { ModelIq, ModelIqSnapshot, ModelIqSource } from './modelIq'
+export {
+  openAiBenchmarkId,
+  openAiBenchmarkEvidence,
+  publicBenchmarkEvidence,
+  type ModelEvidence,
+} from './modelEvidence'

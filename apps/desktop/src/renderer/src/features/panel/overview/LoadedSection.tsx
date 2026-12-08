@@ -10,7 +10,7 @@ import { requestContextDetails } from '@/features/session/contextFocus'
 import { splitFileName } from '@/features/session/memoryPath'
 import { useHasComposer, useSessionContext } from './overviewData'
 import type { SectionProps } from './OverviewPanel'
-import { Meter, SECTION_LINKS, SectionLink, StatusTile, Unit } from './Section'
+import { Meter, SECTION_LINKS, SectionLink, Section } from './Section'
 
 /** 每组先列占用最大的几个，其余点开 */
 const FIRST_ROWS = 3
@@ -51,18 +51,12 @@ export function LoadedSection({ sessionId, active }: SectionProps) {
   if (!items.length) return null
   const largest = [...items].sort((a, b) => b.tokens - a.tokens)[0]!
   return (
-    <StatusTile
+    <Section
       id="loaded"
       icon={Layers}
       title={tr('overview.loaded')}
-      value={
-        <>
-          {items.length}
-          <Unit>{tr('overview.loadedUnit', { tokens: contextNumber(total(items)) })}</Unit>
-        </>
-      }
-      folded={`${tr('overview.loaded')} ${items.length}`}
-      sub={tr('overview.loadedLargest', { name: largest.name, tokens: contextNumber(largest.tokens) })}
+      summary={tr('overview.loadedLargest', { name: largest.name, tokens: contextNumber(largest.tokens) })}
+      right={contextNumber(total(items))}
     >
       <Group title={tr('session.contextData.memoryFiles')} rows={memory} />
       <Group title="Skills" rows={diagnostic.skills} mono />
@@ -73,7 +67,7 @@ export function LoadedSection({ sessionId, active }: SectionProps) {
           <SectionLink onClick={() => requestContextDetails(sessionId)}>{tr('overview.details')}</SectionLink>
         </div>
       )}
-    </StatusTile>
+    </Section>
   )
 }
 

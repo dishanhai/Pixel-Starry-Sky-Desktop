@@ -8,6 +8,8 @@ import { useI18n } from '@/i18n/I18nProvider'
 import { tr } from '@/i18n/core'
 import { useEngineState } from '@/features/engine'
 import { useSessionDigests } from '@/features/engine/sessionDigest'
+import { CodexTodoBar } from '@/features/session/live/CodexTodoBar'
+import { currentPlan } from '@/features/session/live/progressData'
 import { OPEN_SESSION_EVENT } from '@/features/engine/openRequests'
 import { useProjectContext } from './projectContext'
 import { useTaskLocation } from './taskNavigation'
@@ -39,21 +41,46 @@ const statusKey = {
 export function TasksPanel() {
   useI18n()
   const context = useProjectContext()
+  const sessionId = context.ref?.sessionId
+  const snapshot = useEngineState(s => (sessionId ? s.snapshots[sessionId] : undefined))
+  const codexItems = snapshot?.record.engine === 'codex' ? snapshot.items : undefined
+  const plan = useMemo(() => (codexItems ? currentPlan(codexItems, 'resume') : null), [codexItems])
   // 待处理不依赖当前项目，放在最上面（docs/ui/tasks-inbox.md §2）；下面是这个项目的 AI 计划和我的待办
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+      {codexItems && (
+        <div className="shrink-0 px-3 pt-3">
+          <CodexTodoBar key={sessionId} plan={plan} />
+        </div>
+      )}
       <div className="shrink-0 px-3 pt-3">
         <TaskInbox />
       </div>
       {context.projectId && !isChatProject(context.projectId) ? (
-        <TasksBody key={context.projectId} projectId={context.projectId} name={context.name} demo={context.demo} />
+        <TasksBody
+          key={context.projectId}
+          projectId={context.projectId}
+          name={context.name}
+          demo={context.demo}
+          liveTodoId={codexItems ? sessionId : undefined}
+        />
       ) : (
         <NoProject chat={isChatProject(context.projectId)} />
       )}
     </div>
   )
 }
-function TasksBody({ projectId, name, demo }: { projectId: string; name: string; demo: boolean }) {
+function TasksBody({
+  projectId,
+  name,
+  demo,
+  liveTodoId,
+}: {
+  projectId: string
+  name: string
+  demo: boolean
+  liveTodoId?: string
+}) {
   useI18n()
   // 演示的任务算在当前显示的项目下（固定到侧栏后点开能回到这个项目）
   const [data, setData] = useState<TaskState>(() => {
@@ -153,8 +180,8 @@ function TasksBody({ projectId, name, demo }: { projectId: string; name: string;
       if (idx >= 0) result[idx] = next
       else result.push(next)
     }
-    return result
-  }, [data.plans, digests, sessions, projectId])
+    return result.filter(plan => plan.sessionId !== liveTodoId)
+  }, [data.plans, digests, sessions, projectId, liveTodoId])
   const matches = (title: string, status: string) =>
     (filter === 'all' || filter === status) && title.toLowerCase().includes(query.toLowerCase())
   const tasks = data.tasks.filter(t => matches([t.title, t.note, ...t.tags].join(' '), t.status))

@@ -1,3 +1,4 @@
+import { MessageSquare } from 'lucide-react'
 import { useI18n } from '@/i18n/I18nProvider'
 import { tr } from '@/i18n/core'
 import { CountBadge, useComingSoon } from '@/ui'
@@ -86,6 +87,7 @@ export function SidebarNav({
   selectedSessionId?: string | null
 }) {
   useI18n()
+  const page = usePage()
   const comingSoon = useComingSoon()
   const openSearch = useOpenSearch()
   const { icons } = useSidebarPrefs()
@@ -110,6 +112,13 @@ export function SidebarNav({
       </SidebarRow>
       <BoardEntry />
       <ChannelsEntry />
+      {window.pixelsky && (
+        <SidebarRow onClick={() => setPage('native-chat')} selected={page === 'native-chat'}
+          aria-current={page === 'native-chat' ? 'page' : undefined}>
+          <MessageSquare size={16} strokeWidth={1.5} className="shrink-0 text-fg-muted" />
+          <span className="min-w-0 flex-1 truncate">{tr('nativeChat.title')}</span>
+        </SidebarRow>
+      )}
       <DotNavGroup selectedSessionId={selectedSessionId} />
     </nav>
   )

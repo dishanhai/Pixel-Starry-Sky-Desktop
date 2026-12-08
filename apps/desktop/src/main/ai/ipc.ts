@@ -6,18 +6,24 @@ import { randomUUID } from 'node:crypto'
 import type { PlatformCharge, PlatformSettlement } from '@pixelsky/protocol'
 import {
   INLINE_EDIT_CONTEXT_LINES,
+  CONVERSATION_SUMMARY_LIMIT,
   INLINE_EDIT_INSTRUCTION_LIMIT,
   INLINE_EDIT_MAX_CHARS,
   INLINE_EDIT_MAX_LINES,
   PROMPT_CONTEXT_LIMIT,
   PROMPT_TEXT_LIMIT,
   MEMBER_DRAFT_TEXT_LIMIT,
+  AOSK_ROLES,
+  AOSK_EVIDENCE_KINDS,
+  type AoskModelRequest,
+  type AoskModelResult,
   REVIEW_ASK_LIMIT,
   REVIEW_DIFF_LIMIT,
   REVIEW_PREVIOUS_MAX,
   type AiChannelRequest,
   type AiCommitRequest,
   type AiCommitResult,
+  type AiConversationSummaryRequest,
   type AiInlineEditRequest,
   type AiMemberDraftResult,
   type AiPromptRequest,
@@ -28,10 +34,12 @@ import type { GitCommitContext } from '../../shared/types/project-tools'
 import type { AppContext } from '../app/context'
 import { platformFetch, signedInEmail } from '../account/account'
 import { writeCommitMessage, type ModelDeps } from '../core/ai/commit-message'
+import { summarizeConversation } from '../core/ai/conversation-summary'
 import { inlineEdit } from '../core/ai/inline-edit'
 import { memberDraft } from '../core/ai/member-draft'
 import { optimizePrompt } from '../core/ai/prompt-optimize'
 import { reviewChanges } from '../core/ai/review'
+import { assessTask } from '../core/ai/aosk'
 import { workspaceRef } from '../core/workspace-files'
 import * as ipc from '../ipc/guard'
 import { platformCharges } from '../platform/billing'
@@ -95,7 +103,45 @@ export function aiPromptRequest(input: unknown): AiPromptRequest {
   return { ...channel, text: v.text, context: v.context }
 }
 
+export function aiConversationSummaryRequest(input: unknown): AiConversationSummaryRequest {
+  const v = (input ?? {}) as Record<string, unknown>
+  const channel = aiChannelRequest(v)
+  if (!channel.model || channel.source === 'antigravity' || typeof v.transcript !== 'string' ||
+      !v.transcript.trim() || v.transcript.length > CONVERSATION_SUMMARY_LIMIT || typeof v.partial !== 'boolean' ||
+      (channel.source === 'platform' ? channel.groups.length !== 1 : channel.groups.length !== 0) ||
+      (channel.source === 'custom' ? !channel.providerId : channel.providerId !== null))
+    throw new Error('Invalid conversation summary request')
+  return { ...channel, transcript: v.transcript, partial: v.partial, uiLanguage: oneOf(v.uiLanguage, ['zh', 'en']) }
+}
+
 const lineCount = (s: string): number => s.split('\n').length
+
+export function aoskModelRequest(input: unknown): AoskModelRequest {
+  const v = (input ?? {}) as Record<string, unknown>
+  const channel = aiChannelRequest(v)
+  if (typeof v.goal !== 'string' || !v.goal.trim() || v.goal.length > PROMPT_TEXT_LIMIT)
+    throw new Error('任务目标为空或超出长度限制')
+  if (!Array.isArray(v.evidence) || v.evidence.length > 64) throw new Error('证据数量超限')
+  const seen = new Set(['goal'])
+  let length = 0
+  const evidence = v.evidence.map(raw => {
+    const e = (raw ?? {}) as Record<string, unknown>
+    if (typeof e.id !== 'string' || !/^[\w.:/-]{1,160}$/.test(e.id) || seen.has(e.id))
+      throw new Error('证据标识非法或重复')
+    if (typeof e.text !== 'string' || !e.text.trim() || e.text.length > 6000) throw new Error('证据内容非法')
+    length += e.text.length
+    if (length > 32_000) throw new Error('证据超过单次上下文预算')
+    seen.add(e.id)
+    return { id: e.id, text: e.text, kind: oneOf(e.kind ?? 'public', AOSK_EVIDENCE_KINDS) }
+  })
+  return {
+    ...channel,
+    goal: v.goal,
+    evidence,
+    role: oneOf(v.role, AOSK_ROLES),
+    language: oneOf(v.language, ['zh', 'en']),
+  }
+}
 
 /** 行内改写：选区最多 INLINE_EDIT_MAX_LINES 行 / INLINE_EDIT_MAX_CHARS 字，前后文各最多 INLINE_EDIT_CONTEXT_LINES 行 */
 export function aiInlineEditRequest(input: unknown): AiInlineEditRequest {
@@ -136,7 +182,7 @@ export function aiReviewRequest(input: unknown): AiReviewRequest {
   return { ...channel, diff: v.diff, ask: v.ask, previous, uiLanguage: oneOf(v.uiLanguage, ['zh', 'en']) }
 }
 
-export function initAi(ctx: AppContext): void {
+export function initAi(ctx: AppContext) {
   const running = new Map<string, AbortController>()
   /** 渲染层的 requestId → 这次云端请求的结算信息 */
   const settlements = new Map<string, PlatformSettlement>()
@@ -156,7 +202,7 @@ export function initAi(ctx: AppContext): void {
   }
 
   /** 问一次模型：可以按 requestId 停止；云端请求记下计费 ID，之后 ai:commitCharge 按它查实际扣费 */
-  const run = async <R extends AiCommitResult | AiMemberDraftResult | AiReviewResult>(
+  const run = async <R extends AiCommitResult | AiMemberDraftResult | AiReviewResult | AoskModelResult>(
     req: AiChannelRequest,
     task: (deps: ModelDeps, signal: AbortSignal) => Promise<R & { chargeId?: string }>,
   ): Promise<R> => {
@@ -228,6 +274,26 @@ export function initAi(ctx: AppContext): void {
     return run(req, (deps, signal) => optimizePrompt(deps, req, signal))
   })
 
+  ipc.handle('ai:summarizeConversation', (_e, input: unknown) => {
+    const req = aiConversationSummaryRequest(input)
+    return run(req, (deps, signal) => summarizeConversation(deps, req, signal))
+  })
+
+  const assessments = new Set<string>()
+  const assess = async (input: unknown, abort?: AbortSignal): Promise<AoskModelResult> => {
+    const req = aoskModelRequest(input)
+    if (abort?.aborted) return { ok: false, problem: 'cancelled', detail: '' }
+    if (assessments.has(req.requestId) || running.has(req.requestId) || assessments.size >= 3)
+      return { ok: false, problem: 'rateLimit', detail: 'AOSK 并发请求已满或请求重复' }
+    assessments.add(req.requestId)
+    try {
+      return await run(req, (deps, signal) => assessTask(deps, req, abort ? AbortSignal.any([signal, abort]) : signal))
+    } finally {
+      assessments.delete(req.requestId)
+    }
+  }
+  ipc.handle('ai:aosk', (_e, input: unknown) => assess(input))
+
   ipc.handle('ai:review', (_e, input: unknown) => {
     const req = aiReviewRequest(input)
     return run(req, (deps, signal) => reviewChanges(deps, req, signal))
@@ -266,4 +332,5 @@ export function initAi(ctx: AppContext): void {
     }
     return null
   })
+  return assess
 }

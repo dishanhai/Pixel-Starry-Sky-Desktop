@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Columns2, Ellipsis, GitCompare, Sparkles, X } from 'lucide-react'
 import { FileIcon } from '@/features/files/icons/FileIcon'
 import { IconButton, SEGMENT_TRACK, cn, segmentItem } from '@/ui'
@@ -83,6 +83,7 @@ export function CodeTabs({
   onMode,
   onSplit,
   menu,
+  visible,
 }: {
   tabs: TabItem[]
   active: string | null
@@ -97,10 +98,13 @@ export function CodeTabs({
   onMode(mode: EditorViewMode): void
   onSplit(): void
   /** 「⋯」菜单里的动作；没有标签时不显示按钮 */
-  menu: MenuAction[]
+  menu(id: string): MenuAction[]
+  visible: boolean
 }): ReactNode {
   useI18n()
-  const [open, setOpen] = useState<{ x: number; y: number } | null>(null)
+  const [open, setOpen] = useState<{ id: string; x: number; y: number; fromToolbar?: boolean } | null>(null)
+  const menuTab = open && tabs.find(tab => tab.id === open.id)
+  useEffect(() => { if (!visible) setOpen(null) }, [visible])
   const list = useRef<HTMLDivElement>(null)
   // 滚轮横向滚、空白处拖动平移、当前标签滚进可视区、两头淡出和翻页箭头（与会话标签栏共用，tabScroll.ts）
   useTabStripScroll(
@@ -138,6 +142,12 @@ export function CodeTabs({
                 if (e.button === 1) e.preventDefault()
               }}
               onClick={() => onActivate(tab.id)}
+              onContextMenu={e => {
+                e.preventDefault()
+                e.stopPropagation()
+                e.currentTarget.focus({ preventScroll: true })
+                setOpen({ id: tab.id, x: e.clientX, y: e.clientY })
+              }}
               onAuxClick={e => {
                 if (e.button === 1) {
                   e.preventDefault()
@@ -145,7 +155,13 @@ export function CodeTabs({
                 }
               }}
               onKeyDown={e => {
-                if (e.key === 'Enter' || e.key === ' ') {
+                if (e.target !== e.currentTarget) return
+                if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  setOpen({ id: tab.id, x: rect.left, y: rect.bottom })
+                } else if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault()
                   onActivate(tab.id)
                 }
@@ -221,19 +237,19 @@ export function CodeTabs({
           iconSize={15}
           label={tr('coding.editor.more')}
           aria-haspopup="menu"
-          aria-expanded={open !== null}
+          aria-expanded={!!open?.fromToolbar && !!menuTab}
           onClick={e => {
             const rect = e.currentTarget.getBoundingClientRect()
-            setOpen({ x: rect.right - 192, y: rect.bottom + 4 })
+            if (active) setOpen({ id: active, x: rect.right - 192, y: rect.bottom + 4, fromToolbar: true })
           }}
         />
       )}
-      {open && (
+      {visible && open && menuTab && (
         <ActionMenu
           x={open.x}
           y={open.y}
-          label={tr('coding.editor.more')}
-          actions={menu}
+          label={open.fromToolbar ? tr('coding.editor.more') : menuTab.name}
+          actions={menu(menuTab.id)}
           onClose={() => setOpen(null)}
         />
       )}

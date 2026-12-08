@@ -54,6 +54,19 @@ export interface IpcChannelSpec {
 export const REMOTE_PROTOCOL = 10
 
 export const IPC_CONTRACT = {
+  'modelUsage:month': { kind: 'invoke', route: 'local', trust: 'sender' },
+  'quota:localWindowValues': { kind: 'invoke', route: 'local', trust: 'sender' },
+  'modelIq:refresh': { kind: 'invoke', route: 'local', trust: 'sender' },
+  'aosk:load': { kind: 'invoke', route: 'local', trust: 'window' },
+  'aosk:watch': { kind: 'invoke', route: 'local', trust: 'window' },
+  'aosk:memories': { kind: 'invoke', route: 'local', trust: 'window' },
+  'aosk:dispatch': { kind: 'invoke', route: 'local', trust: 'window' },
+  'aosk:save': { kind: 'invoke', route: 'local', trust: 'window' },
+  'aosk:trace': { kind: 'invoke', route: 'local', trust: 'window' },
+  'aosk:archive': { kind: 'invoke', route: 'local', trust: 'window' },
+  'aosk:retention': { kind: 'invoke', route: 'local', trust: 'window' },
+  'aosk:clear': { kind: 'invoke', route: 'local', trust: 'window' },
+  'aosk:abandon': { kind: 'invoke', route: 'local', trust: 'window' },
   // 定时任务「立即运行」（docs/ui/board-schedule.md）：调度只在本机跑，不经过远端
   'schedule:runNow': { kind: 'invoke', route: 'local', trust: 'sender' },
   'projectImport:scan': { kind: 'invoke', route: 'local', trust: 'sender' },
@@ -84,6 +97,12 @@ export const IPC_CONTRACT = {
   'account:summary': { kind: 'invoke', route: 'local', trust: 'sender' },
   'app:config': { kind: 'sendSync', route: 'local', trust: 'none' },
   'app:info': { kind: 'invoke', route: 'local', trust: 'sender' },
+  'native-chat:state': { kind: 'invoke', route: 'local', trust: 'window' },
+  'native-chat:account': { kind: 'invoke', route: 'local', trust: 'window' },
+  'native-chat:send': { kind: 'invoke', route: 'local', trust: 'window' },
+  'native-chat:pick-files': { kind: 'invoke', route: 'local', trust: 'window' },
+  'native-chat:stop': { kind: 'invoke', route: 'local', trust: 'window' },
+  'native-chat:delta': { kind: 'push', route: 'push', trust: 'none' },
   'app:open': { kind: 'invoke', route: 'local', trust: 'sender' },
   'app:ready': { kind: 'invoke', route: 'local', trust: 'sender' },
   'app:whatsNew': { kind: 'invoke', route: 'local', trust: 'sender' },
@@ -262,6 +281,8 @@ export const IPC_CONTRACT = {
   },
   'engine:engines': { kind: 'invoke', route: 'selected', ids: [0], remote: 'engine:engines', trust: 'sender' },
   'engine:event': { kind: 'push', route: 'push', trust: 'none' },
+  'aoskInspector:subscribe': { kind: 'invoke', route: 'local', trust: 'window' },
+  'aoskInspector:reading': { kind: 'push', route: 'push', trust: 'none' },
   'engine:image': { kind: 'invoke', route: 'resource', ids: [0, 1, 2], remote: 'engine:image', trust: 'sender' },
   // 一条完整条目（快照里截过的长输出补回；图片数据仍去掉，走 engine:image）
   'engine:item': { kind: 'invoke', route: 'resource', ids: [0, 1], remote: 'engine:item', trust: 'sender' },
@@ -846,7 +867,9 @@ export const IPC_CONTRACT = {
   'ai:commitMessage': { kind: 'invoke', route: 'local', trust: 'window' },
   'ai:inlineEdit': { kind: 'invoke', route: 'local', trust: 'window' },
   'ai:memberDraft': { kind: 'invoke', route: 'local', trust: 'window' },
+  'ai:aosk': { kind: 'invoke', route: 'local', trust: 'window' },
   'ai:optimizePrompt': { kind: 'invoke', route: 'local', trust: 'window' },
+  'ai:summarizeConversation': { kind: 'invoke', route: 'local', trust: 'window' },
   'ai:review': { kind: 'invoke', route: 'local', trust: 'window' },
   // 审查结果存在主进程（docs/mobile-app.md §15.5）：窗口读写，手机网关也看
   'reviews:load': { kind: 'invoke', route: 'local', trust: 'window' },

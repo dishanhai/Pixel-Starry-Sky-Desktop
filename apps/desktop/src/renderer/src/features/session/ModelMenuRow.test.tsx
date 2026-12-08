@@ -64,3 +64,26 @@ describe('ModelMenuRow (compact 2-line layout)', () => {
     expect(customHtml).toContain('已自填')
   })
 })
+
+it('puts the native IQ value after model positioning and before the secondary model ID', () => {
+  const iq = {
+    score: 81,
+    effort: 'xhigh' as const,
+    cohortSize: 8,
+    radarWeight: 43,
+    analysisWeight: 51,
+    arcWeight: 6,
+    radarScore: 118,
+    analysisScore: 51,
+    disagreement: 7,
+  }
+  const html = renderRow(
+    <ModelRow title="GPT-6.2 Sol" modelId="gpt-6.2-sol" position="次旗舰" desc="gpt-6.2-sol" iq={iq} />,
+  )
+  expect(html).toContain('data-model-iq')
+  expect(html).toContain('>IQ 81<')
+  expect(html.indexOf('>IQ 81<')).toBeLessThan(html.indexOf('>gpt-6.2-sol<'))
+  expect(html).toContain('Codex Radar 118/150')
+  expect(html).toContain('Artificial Analysis')
+  expect(renderRow(<ModelRow title="relay" iq={iq} referenceOnly />)).toContain('>IQ 81 参考<')
+})

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import type { QuotaProvider } from '@pixelsky/protocol'
+import { QUOTA_WINDOW_MINS, type QuotaProvider } from '@pixelsky/protocol'
+import { useLiveTurnUsage, useSessionUsage } from '@/features/panel/overview/UsageSection'
+import { SessionUsageButton } from '../SessionUsage'
+import { quickStatusParts, QuickStatusDetail } from './QuickStatusDetail'
 import { useI18n } from '@/i18n/I18nProvider'
 import type { ChannelId } from '@/features/model-channels/channelModel'
 import { useQuotaDisplay } from '@/features/settings/quotaDisplay'
 import { QuotaTrigger } from './QuotaTrigger'
 import { QuotaPopover } from './QuotaPopover'
-import { quotaButtonView, quotaButtonVisible } from './quotaModel'
+import { quotaButtonView, quotaButtonVisible, quotaEntries, percentText } from './quotaModel'
 import { useMinuteNow, useQuotaSource } from './quotaStore'
 import { useQuotaTarget } from './useQuotaTarget'
 
@@ -19,19 +22,28 @@ export { QuotaTrigger }
 export function QuotaButton({
   controller,
   sessionId,
+  model,
+  effort,
   onOpenChannels,
 }: {
   controller: { channel: ChannelId }
   sessionId: string | null
+  model?: string | null
+  effort?: string | null
   /** 弹窗里的「换通道」：打开模型通道菜单 */
   onOpenChannels: () => void
 }) {
   useI18n()
   const { provider, accountKey } = useQuotaTarget(controller.channel, sessionId)
-  if (!provider) return null
+  const display = useQuotaDisplay()
+  if (!display.enabled) return null
+  if (!provider) return sessionId ? <SessionUsageButton sessionId={sessionId} compact /> : null
   return (
     <QuotaButtonBody
       provider={provider}
+      sessionId={sessionId}
+      model={model}
+      effort={effort}
       accountKey={accountKey}
       resetKey={`${sessionId ?? ''}|${provider}`}
       onOpenChannels={onOpenChannels}
@@ -41,11 +53,17 @@ export function QuotaButton({
 
 function QuotaButtonBody({
   provider,
+  sessionId,
+  model,
+  effort,
   accountKey,
   resetKey,
   onOpenChannels,
 }: {
   provider: QuotaProvider
+  sessionId: string | null
+  model?: string | null
+  effort?: string | null
   accountKey: string | null
   resetKey: string
   onOpenChannels: () => void
@@ -58,13 +76,27 @@ function QuotaButtonBody({
   const trigger = useRef<HTMLButtonElement>(null)
   // 换会话、换通道时收起弹窗
   useEffect(() => setOpen(false), [resetKey])
-  if (!quotaButtonVisible(source.quota, source.loading, display.when, now, open, source.planLimits)) return null
+  const usage = useSessionUsage(sessionId ?? '')
+  const live = useLiveTurnUsage(sessionId ?? '')
+  if (!quotaButtonVisible(source.quota, source.loading, display.when, now, open, source.planLimits))
+    return sessionId ? <SessionUsageButton sessionId={sessionId} compact /> : null
   const view = quotaButtonView(source.quota, { provider, loading: source.loading, now, planLimits: source.planLimits })
+  const week =
+    source.quota?.status === 'ok' &&
+    quotaEntries(source.quota, now).find(
+      entry => entry.kind === 'window' && entry.durationMins === QUOTA_WINDOW_MINS.week,
+    )
+  if (week && view.level === 'normal') {
+    view.short = week.short
+    view.value = percentText(week.percent)
+  }
+  const metrics = quickStatusParts(usage, live)
   return (
     <span className="inline-flex shrink-0">
       <QuotaTrigger
         view={view}
         style={display.style}
+        metrics={metrics}
         open={open}
         buttonRef={trigger}
         onClick={() => setOpen(v => !v)}
@@ -73,6 +105,9 @@ function QuotaButtonBody({
         <QuotaPopover
           provider={provider}
           source={source}
+          usageDetails={
+            <QuickStatusDetail usage={usage} live={live} model={model} effort={effort} onClose={() => setOpen(false)} />
+          }
           anchor={trigger}
           now={now}
           onClose={() => setOpen(false)}

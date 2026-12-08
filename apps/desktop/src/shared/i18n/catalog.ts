@@ -1276,6 +1276,7 @@ export const catalog = {
     zh: '查看追踪',
     en: 'View activity',
   },
+  'session.todo.noCurrent': { zh: '本轮未创建待办', en: 'No TODO for this turn' },
   'session.live.ItemRows.toDo': {
     zh: '待办',
     en: 'To-do',
@@ -1775,6 +1776,22 @@ export const catalog = {
   'session.turnStatsData.cacheHit': {
     zh: '缓存命中 {p0}%',
     en: 'Cache hit {p0}%',
+  },
+  'session.turnStatsData.cacheUnreported': {
+    zh: '未报告',
+    en: 'Not reported',
+  },
+  'session.turnStatsData.codexMainCache': {
+    zh: '主会话缓存 {p0}',
+    en: 'Main cache {p0}',
+  },
+  'session.turnStatsData.codexAgentCache': {
+    zh: '子智能体缓存 {p0}',
+    en: 'Agent cache {p0}',
+  },
+  'session.turnStatsData.codexCacheScopeHelp': {
+    zh: '主会话和子智能体按输入 Token 分别加权，只统计记录了分组数据的轮次。数值由 Codex 报告。',
+    en: 'Main and agent cache rates are weighted by input tokens for turns that recorded this breakdown. Numbers are reported by Codex.',
   },
   'session.turnStatsData.cacheReadAllInput': {
     zh: '缓存读取 / 全部输入 Token（含缓存读取和写入）',
@@ -3938,6 +3955,11 @@ export const catalog = {
     en: 'Multiple sessions',
   },
   'settings.engines.EngineDetail.inputPrediction': { zh: '输入预测（实验）', en: 'Input prediction (experimental)' },
+  'settings.engines.EngineDetail.sharedHost': { zh: '与手机共享 Codex 主机（实验）', en: 'Share Codex host with mobile (experimental)' },
+  'settings.engines.EngineDetail.sharedHostHint': {
+    zh: '先在终端用同一 ChatGPT 账号运行 codex remote-control start，再用 codex remote-control pair 配对手机。像素星空只连接这个主机，不另起写入进程。以主机插件为准，此模式不注入像素星空 TODO 或 Agnes。',
+    en: 'Run codex remote-control start, then codex remote-control pair using the same ChatGPT account. PixelSky connects without creating a competing writer. Host plugins apply; PixelSky does not inject its TODO or Agnes tools in this mode.',
+  },
   'settings.engines.EngineDetail.inputPredictionHint': {
     zh: '每轮结束后让 Codex 猜你下一句想说什么，显示成灰字，按 Tab 填入，不会自动发送。每轮多一次请求，会用掉额度。只对自己的 ChatGPT 登录或 API Key 生效，平台线路和自定义接口不预测。',
     en: 'After each turn, Codex guesses what you will say next and shows it as gray text; press Tab to fill it in. It is never sent on its own. Each turn makes one extra request and uses quota. Only for your own ChatGPT login or API key; platform lines and custom APIs are not predicted.',
@@ -5778,9 +5800,12 @@ export const catalog = {
     zh: 'Codex 额度点数',
     en: 'Codex credits',
   },
+  'quota.credits.manage': { zh: '管理额度', en: 'Manage credits' },
+  'quota.credits.none': { zh: '无可用点数', en: 'No credits available' },
+  'quota.credits.unknown': { zh: '余额未返回', en: 'Balance not reported' },
   'quota.card.creditsNote': {
-    zh: '没有 5 小时 / 每周上限，点数用完前都能用',
-    en: 'No 5-hour or weekly cap; usable until the credits run out',
+    zh: '达到套餐使用上限后，可用点数可继续用于 Work 和 Codex。',
+    en: 'Available credits let you keep using Work and Codex after reaching your plan limit.',
   },
   'quota.card.exhausted': {
     zh: '已用完',

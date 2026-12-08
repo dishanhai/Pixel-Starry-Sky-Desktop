@@ -9,6 +9,7 @@ import { DotAvatar } from './DotAvatar'
 import { DotFile, isDotImage } from './DotFile'
 import { DotStatusIcon, DotStatusPill, dotPresence, dotStatus, presenceTone, statusTone } from './status'
 import { dotError } from './errors'
+import { DotQuotaPanel } from './DotQuotaPanel'
 
 export const dotWebUrl = (id?: string): string =>
   id ? `https://chatgpt.com/dots/${encodeURIComponent(id)}` : 'https://chatgpt.com/dots'
@@ -149,6 +150,7 @@ export function DotProfilePanel({
           </p>
         </div>
       </div>
+      {entry && <DotQuotaPanel accountId={entry.account} dotUrl={web} />}
       {workHint && (
         <div role="status" className="min-w-0 rounded-md bg-subtle px-3 py-2">
           {currentWork && (

@@ -1,5 +1,21 @@
 // Subscription quotas and local API-price comparisons are separate measurements.
 export const quotaEstimateMessages = {
+  'quotaEst.windowMoney.help': {
+    zh: '按本机同引擎的 CLI 用量和 API 参考价计算，未区分该引擎的多个账号，不含其他设备，也不是订阅实扣。预计金额含已用部分。',
+    en: 'Uses local CLI usage for this engine at API reference rates, without separating accounts. Excludes other devices; not a subscription charge. Forecasts include usage to date.',
+  },
+  'quotaEst.windowMoney.observed': { zh: '本窗已用 API 等值 {usd}', en: 'Window API equivalent so far {usd}' },
+  'quotaEst.windowMoney.partial': { zh: '本窗已计价部分 {usd}', en: 'Priced portion of this window {usd}' },
+  'quotaEst.windowMoney.projected': { zh: '预计整窗 API 等值 {usd}', en: 'Projected API equivalent at reset {usd}' },
+  'quotaEst.windowMoney.untilEmpty': {
+    zh: '预计用完时 API 等值 {usd}',
+    en: 'Projected API equivalent at exhaustion {usd}',
+  },
+  'quotaEst.windowMoney.collecting': { zh: '样本或计价不足，暂不估算', en: 'Not enough priced data to project' },
+  'quotaEst.windowMoney.unavailable': {
+    zh: '本窗暂无可比的本机用量',
+    en: 'No comparable local usage for this window yet',
+  },
   'quotaEst.rows.label': { zh: '额度预测', en: 'Quota forecasts' },
   'quotaEst.rows.fiveHour': { zh: '5 小时预测', en: '5-hour forecast' },
   'quotaEst.rows.week': { zh: '周限预测', en: 'Weekly forecast' },

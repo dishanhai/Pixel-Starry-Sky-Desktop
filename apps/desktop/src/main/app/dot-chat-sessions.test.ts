@@ -13,7 +13,7 @@ const native = vi.hoisted(() => ({
 vi.mock('electron', () => ({ nativeImage: native }))
 
 describe('multi-account Dot chats', () => {
-  it('filters Plus before network access, keeps same-name Dots separate, and reopens the saved session', async () => {
+  it('loads Plus and Pro, keeps same-name Dots separate, and reopens the saved session', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dot-chats-'))
     const records: SessionRecord[] = []
     const host = {
@@ -41,6 +41,7 @@ describe('multi-account Dot chats', () => {
       readDot: vi.fn(async () => ({
         history: { items: [{ attachments: [{ type: 'file', fileId: 'remote-file' }] }], before: null },
       })),
+      dotFileInfo: vi.fn(async () => ({ name: 'sent.png', mime: 'image/png' })),
       downloadDotFile: vi.fn(async () => ({ name: 'file.txt', mime: 'text/plain', data: new Uint8Array([65]) })),
       dotComputerOffer: vi.fn(async () => 'v=0\r\nanswer'),
     }
@@ -48,10 +49,10 @@ describe('multi-account Dot chats', () => {
       const service = new DotChatSessions(host as unknown as EngineHost, root)
       const catalog = await service.catalog(true)
       expect(catalog.eligible).toBe(true)
-      expect(catalog.entries).toHaveLength(4)
-      expect(new Set(catalog.entries.map(e => e.key)).size).toBe(4)
-      expect(host.dotCatalog).not.toHaveBeenCalledWith('plus')
-      const entry = catalog.entries[2]
+      expect(catalog.entries).toHaveLength(6)
+      expect(new Set(catalog.entries.map(e => e.key)).size).toBe(6)
+      expect(host.dotCatalog).toHaveBeenCalledWith('plus')
+      const entry = catalog.entries[4]
       const snapshot = service.snapshot(entry.key)
       expect(snapshot.record.dot).toEqual({ account: 'pro2', id: 'same-id', threadId: 'pro2-thread' })
       // 不建假项目：挂在「对话」下面
@@ -64,7 +65,11 @@ describe('multi-account Dot chats', () => {
       await reopened.send(entry.key, snapshot.record.id, 'hello')
       expect(host.send).toHaveBeenCalledWith(snapshot.record.id, 'hello')
       await expect(reopened.download(entry.key, 'remote-file')).rejects.toThrow(/not in this conversation/)
+      await expect(reopened.fileInfo(entry.key, 'remote-file')).rejects.toThrow(/not in this conversation/)
       await reopened.read(entry.key, {})
+      await expect(reopened.fileInfo(entry.key, 'remote-file')).resolves.toEqual({ name: 'sent.png', mime: 'image/png' })
+      expect(host.dotFileInfo).toHaveBeenCalledWith('pro2', entry, 'remote-file', undefined)
+      await expect(reopened.fileInfo(catalog.entries[0].key, 'remote-file')).rejects.toThrow(/not in this conversation/)
       await reopened.download(entry.key, 'remote-file')
       expect(host.downloadDotFile).toHaveBeenCalledWith('pro2', entry, 'remote-file', undefined)
       await expect(reopened.download(catalog.entries[0].key, 'remote-file')).rejects.toThrow(/not in this conversation/)
@@ -76,17 +81,17 @@ describe('multi-account Dot chats', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
-  it('hides entries when only Plus accounts remain, including previously cached Dots', async () => {
+  it('respects the server denying Dot access to an eligible Plus account', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dot-plus-'))
     const host = {
       accounts: async () => ({ accounts: [{ id: 'a', plan: 'plus' }] }),
-      dotCatalog: vi.fn(),
+      dotCatalog: vi.fn().mockRejectedValue(new Error('Dot unavailable')),
       dotSignedIn: vi.fn(async () => true),
     }
     try {
       const catalog = await new DotChatSessions(host as unknown as EngineHost, root).catalog(true)
-      expect(catalog).toEqual({ eligible: false, entries: [], errors: [], unread: [] })
-      expect(host.dotCatalog).not.toHaveBeenCalled()
+      expect(catalog).toEqual({ eligible: true, entries: [], errors: ['Dot unavailable'], unread: [] })
+      expect(host.dotCatalog).toHaveBeenCalledWith('a')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

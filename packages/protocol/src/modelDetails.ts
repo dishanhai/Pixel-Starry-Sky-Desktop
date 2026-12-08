@@ -9,6 +9,7 @@ export type ModelTokenPrice = { currency: (typeof MODEL_PRICE_CURRENCIES)[number
 export interface CloudModelReference {
   price?: ModelTokenPrice
   priceExpiresAt?: number
+  contextWindow?: number
   /** OpenRouter copy, present only when the provider/model ID also exists in Models.dev. */
   description?: string
 }

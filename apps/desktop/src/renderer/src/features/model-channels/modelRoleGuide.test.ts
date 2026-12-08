@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { getLocale, setCurrentLocale } from '@/i18n/core'
 import { getModelPosition, getModelRoleGuide } from '@pixelsky/protocol'
 import { compactMenuPrice, menuModelPrice, modelRoleGuide } from './modelRoleGuide'
 
@@ -81,6 +82,21 @@ describe('model menu public price and descriptions', () => {
       output: 6,
     })
     expect(menuModelPrice(target, undefined, undefined, Date.parse('2026-12-01'))).toBeUndefined()
+  })
+
+  it('keeps the Chinese model list and hover copy localized with public metadata loaded', () => {
+    const previous = getLocale()
+    try {
+      const model = 'openai/gpt-6.2-sol'
+      const published = 'GPT-6.2 Sol is an upgrade to GPT-6.1 Sol.'
+      setCurrentLocale('zh-CN')
+      expect(modelRoleGuide(model, undefined, published)?.main).toContain('次旗舰通用模型')
+      expect(modelRoleGuide(model, { main: '用户说明' }, published)?.main).toBe('用户说明')
+      setCurrentLocale('en-US')
+      expect(modelRoleGuide(model, undefined, published)?.main).toBe(published)
+    } finally {
+      setCurrentLocale(previous)
+    }
   })
 
   it('shows automatic descriptions for new models while keeping explicit channel edits', () => {

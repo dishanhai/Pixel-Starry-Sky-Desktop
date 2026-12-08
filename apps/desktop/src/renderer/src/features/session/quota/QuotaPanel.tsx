@@ -21,7 +21,14 @@ import {
   type QuotaRow,
 } from './quotaModel'
 import type { WindowEstimate } from './estimate'
-import { budgetLine, forecastBasis, forecastCollectionText, forecastLine, localValueLine } from './forecastPresentation'
+import {
+  budgetLine,
+  forecastBasis,
+  forecastCollectionText,
+  forecastLine,
+  localValueLine,
+  windowMoneyLines,
+} from './forecastPresentation'
 import type { QuotaEstimate } from './useQuotaEstimate'
 
 const TEXT: Record<QuotaLevel, string> = { normal: 'text-fg', warn: 'text-warn', full: 'text-danger' }
@@ -60,6 +67,7 @@ export interface QuotaPanelProps {
   feeRatio?: string | null
   /** 「明细」：打开概况 */
   onOpenDetail?: () => void
+  usageDetails?: ReactNode
 }
 
 /**
@@ -88,11 +96,14 @@ export function QuotaPanel({
   estimate = null,
   feeRatio = null,
   onOpenDetail,
+  usageDetails,
 }: QuotaPanelProps) {
   useI18n()
   const title = providerTitle(provider)
   const layout =
     quota && quota.status !== 'unsupported' ? quotaLayout(quota, { provider, now, balanceText, planLimits }) : null
+  const credits = provider === 'chatgpt' ? layout?.rows.find(row => row.id === 'credits') : undefined
+  const rows = layout?.rows.filter(row => row !== credits) ?? []
   const hasData = !!layout && (layout.cards.length > 0 || layout.rows.length > 0)
   const forecastWindows =
     quota && layout && provider !== 'platform'
@@ -121,7 +132,7 @@ export function QuotaPanel({
       tabIndex={-1}
       data-quota-popover
       onKeyDown={onKeyDown}
-      className="pop-in no-drag fixed z-50 w-[344px] max-w-[calc(100vw-16px)] rounded-xl border border-line-card bg-popover p-3 pb-2.5 text-ui text-fg shadow-menu outline-none"
+      className="pop-in no-drag fixed z-50 w-[344px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-16px)] overflow-y-auto rounded-xl border border-line-card bg-popover p-3 pb-2.5 text-ui text-fg shadow-menu outline-none"
     >
       <div className="flex items-center gap-1.5 pl-0.5">
         <h2 className="text-ui font-medium">{title}</h2>
@@ -166,6 +177,7 @@ export function QuotaPanel({
           <X size={14} aria-hidden />
         </button>
       </div>
+      {usageDetails}
       {who && (
         <p title={quota?.account ?? undefined} className="mb-2.5 truncate pl-0.5 text-label text-fg-faint">
           {who}
@@ -203,22 +215,28 @@ export function QuotaPanel({
                 ))}
               </div>
             )}
-            {forecastWindows.length > 0 && <ForecastWindows windows={forecastWindows} estimate={estimate} now={now} />}
-            {estimate?.month && (
-              <div
-                title={tr('quotaEst.fine')}
-                className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-0.5 text-label text-fg-muted tabular-nums"
-              >
-                <span>{localValueLine(estimate.month)}</span>
-                {feeRatio && (
-                  <span className="ml-auto shrink-0 text-fg-faint">{tr('quotaEst.ratio', { n: feeRatio })}</span>
+            {(forecastWindows.length > 0 || estimate?.month) && (
+              <QuotaFold title={tr('quotaEst.rows.label')} kind="forecast">
+                {forecastWindows.length > 0 && (
+                  <ForecastWindows windows={forecastWindows} estimate={estimate} now={now} />
                 )}
-              </div>
+                {estimate?.month && (
+                  <div
+                    title={tr('quotaEst.fine')}
+                    className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-0.5 text-label text-fg-muted tabular-nums"
+                  >
+                    <span>{localValueLine(estimate.month)}</span>
+                    {feeRatio && (
+                      <span className="ml-auto shrink-0 text-fg-faint">{tr('quotaEst.ratio', { n: feeRatio })}</span>
+                    )}
+                  </div>
+                )}
+              </QuotaFold>
             )}
-            {layout.rows.length > 0 && (
+            {rows.length > 0 && (
               <div className="mt-2.5 px-0.5">
                 <div className="mb-0.5 text-label text-fg-faint">{tr('quota.rows.title')}</div>
-                {layout.rows.map(row => (
+                {rows.map(row => (
                   <Row key={row.id} row={row} />
                 ))}
               </div>
@@ -251,13 +269,31 @@ export function QuotaPanel({
               </div>
             )}
             {provider === 'chatgpt' && !!quota?.extras.resetCredits?.available && (
-              <ResetCredits
-                credits={quota.extras.resetCredits}
-                now={now}
-                busy={resetBusy}
-                auto={resetAuto}
-                onUse={onUseResetCredit}
-              />
+              <QuotaFold title={tr('resetCard.title', { n: quota.extras.resetCredits.available })} kind="reset">
+                <ResetCredits
+                  credits={quota.extras.resetCredits}
+                  now={now}
+                  busy={resetBusy}
+                  auto={resetAuto}
+                  onUse={onUseResetCredit}
+                />
+              </QuotaFold>
+            )}
+            {credits && (
+              <QuotaFold title={credits.name} value={credits.value} kind="credits">
+                <div className="px-1 py-0.5 text-label">
+                  <p className="text-fg-muted">{tr('quota.card.creditsNote')}</p>
+                  <a
+                    href={QUOTA_LINKS.chatgpt}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    className="mt-1 inline-flex items-center gap-1 text-accent-fg hover:underline"
+                  >
+                    {tr('quota.credits.manage')}
+                    <ExternalLink size={12} aria-hidden />
+                  </a>
+                </div>
+              </QuotaFold>
             )}
             {failed && (
               <p role="status" className="mx-0.5 mt-2 text-meta text-danger">
@@ -272,7 +308,7 @@ export function QuotaPanel({
           <FootButton onClick={onOpenAccount} tone="accent">
             {tr('quota.link.platform')}
           </FootButton>
-        ) : QUOTA_LINKS[provider] ? (
+        ) : !credits && QUOTA_LINKS[provider] ? (
           <a
             href={QUOTA_LINKS[provider]}
             target="_blank"
@@ -300,6 +336,24 @@ export function QuotaPanel({
 }
 
 /** 最多列几张；更多的写「还有 N 张」 */
+function QuotaFold({ title, value, kind, children }: { title: string; value?: string; kind: string; children: ReactNode }) {
+  return (
+    <details
+      data-quota-fold={kind}
+      data-subscription-credits={kind === 'credits' ? '' : undefined}
+      aria-label={title}
+      className="group mt-2 rounded-lg border border-line-subtle"
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 px-2.5 py-1.5 text-meta font-medium hover:bg-hover [&::-webkit-details-marker]:hidden">
+        <ChevronRight size={13} aria-hidden className="shrink-0 text-fg-muted group-open:rotate-90" />
+        <span>{title}</span>
+        {value && <span className="ml-auto tabular-nums">{value}</span>}
+      </summary>
+      <div className="border-t border-line-subtle p-1.5">{children}</div>
+    </details>
+  )
+}
+
 const RESET_LIST_MAX = 3
 const SOON_MS = 3 * 86_400_000
 
@@ -321,12 +375,9 @@ function ResetCredits({
   const shown = list.slice(0, RESET_LIST_MAX)
   const more = Math.max(credits.available, list.length) - shown.length
   return (
-    <div data-reset-credits className="mt-2.5 rounded-lg bg-subtle px-2.5 py-2 text-meta">
+    <div data-reset-credits className="px-1 py-0.5 text-meta">
       <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="text-ui text-fg">{tr('resetCard.title', { n: credits.available })}</div>
-          {credits.available > 0 && <div className="text-fg-muted">{tr('resetCard.hint')}</div>}
-        </div>
+        <div className="min-w-0 flex-1 text-fg-muted">{tr('resetCard.hint')}</div>
         {onUse && credits.available > 0 && (
           <button
             type="button"
@@ -437,6 +488,13 @@ function ForecastWindows({
                 {line ?? (collecting ? tr('quotaEst.collection.collecting') : (detail ?? missing))}
               </span>
             </div>
+            {!window.expired && (
+              <div data-quota-window-money className="mt-1 text-fg-muted" title={tr('quotaEst.windowMoney.help')}>
+                {windowMoneyLines(forecast).map(line => (
+                  <div key={line}>{line}</div>
+                ))}
+              </div>
+            )}
             {collecting && (
               <div data-quota-collection className="mt-1 space-y-1 text-fg-muted">
                 <div>{detail}</div>

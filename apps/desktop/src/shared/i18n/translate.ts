@@ -34,6 +34,7 @@ import { codingMessages } from './codingMessages'
 import { attachmentMessages } from './attachmentMessages'
 import { boardMessages } from './boardMessages'
 import { aiMessages } from './aiMessages'
+import { aoskMessages } from './aoskMessages'
 import { contextMessages } from './contextMessages'
 import { costMessages } from './costMessages'
 import { longConversationMessages } from './longConversationMessages'
@@ -144,6 +145,7 @@ export const allMessages = {
   ...attachmentMessages,
   ...boardMessages,
   ...aiMessages,
+  ...aoskMessages,
   ...contextMessages,
   ...costMessages,
   ...longConversationMessages,

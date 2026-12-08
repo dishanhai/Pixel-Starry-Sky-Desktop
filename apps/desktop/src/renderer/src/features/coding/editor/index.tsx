@@ -1,18 +1,23 @@
-import { useCallback, useEffect, useMemo, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, type KeyboardEvent, type ReactNode } from 'react'
 import { FileText } from 'lucide-react'
 import type { Extension } from '@codemirror/state'
 import { useI18n } from '@/i18n/I18nProvider'
 import { tr } from '@/i18n/core'
-import { Button, cn } from '@/ui'
+import { Button, cn, useToast } from '@/ui'
+import { revealPath, isRemoteRef } from '@/features/files/reveal'
+import { sendPathToChat } from '@/features/files/sendPath'
+import { clipboardWrite } from '@/features/session/contextMenu/clipboard'
 import { FileEditor } from '@/features/editor/FileEditor'
 import { previewable, TextPreview } from '@/features/editor/TextPreview'
 import { isDemo } from '@/data'
 import {
+  activateFile,
   dirtyFile,
   ensureFile,
   getFiles,
   openFile,
   setCodeOpener,
+  showFiles,
   updateFile,
   useFiles,
   type OpenFile,
@@ -24,7 +29,6 @@ import { parseFileTab } from '@/features/panes/tree'
 import type { WorkspaceRef } from '../../../../../shared/types/workspace'
 import type { TurnChanges } from '../ai/turnChangesModel'
 import { useTurnChanges } from '../ai/useTurnChanges'
-import { codingLayout } from '../layoutStore'
 import { AiReviewBar, useAiReviewExtensions, useTurnBaseline } from '../review'
 import { SymbolCrumb, useEditorExtras } from './extras'
 import { useCodingSessionId, useCodingWorkspace } from '../workspace'
@@ -39,7 +43,7 @@ import {
   splitCodeRight,
   useCodeTabs,
 } from './codeTabs'
-import { baseName, isGitDiffId, pathKey, type CodeTabGroup } from './codeTabsModel'
+import { baseName, codeTabsToClose, isGitDiffId, pathKey, type CodeTabGroup } from './codeTabsModel'
 import { diffTag } from './gitDiffModel'
 import { emptyTurnSummary } from './emptyModel'
 import { CodeTabs, type TabItem } from './TabBar'
@@ -273,33 +277,75 @@ function EditorGroup({
     updateFile(active, { preview: undefined })
   }, [leavePreview, active, index])
 
-  const menu = useCallback((): MenuAction[] => {
-    const file = active ? files.tabs.find(t => t.id === active) : undefined
-    const closeAll = async (keep: string | null): Promise<void> => {
-      for (const id of [...group.tabs]) if (id !== keep) await closeCodeTab(id, index)
+  const notify = useToast()
+  const menu = (id: string): MenuAction[] => {
+    const file = files.tabs.find(tab => tab.id === id)
+    const target = file ?? getGitDiffTab(id) ?? parseFileTab(id)
+    const report = (cause: unknown): void => { notify(cause instanceof Error ? cause.message : String(cause)) }
+    const close = async (kind: 'others' | 'right' | 'saved' | 'all'): Promise<void> => {
+      for (const tabId of codeTabsToClose(group.tabs, id, kind, tabId => {
+        const open = getFiles().tabs.find(tab => tab.id === tabId)
+        return !!open && dirtyFile(open)
+      })) if (!await closeCodeTab(tabId, index)) break
     }
     return [
-      { label: tr('coding.editor.closeOthers'), disabled: group.tabs.length < 2, run: () => void closeAll(active) },
-      { label: tr('coding.editor.closeAll'), run: () => void closeAll(null) },
+      { label: tr('tabMenu.close'), run: () => void closeCodeTab(id, index) },
+      { label: tr('coding.editor.closeOthers'), disabled: group.tabs.length < 2, run: () => void close('others') },
       {
-        label: tr('coding.editor.copyPath'),
+        label: tr('coding.editor.closeRight'),
+        disabled: group.tabs.indexOf(id) === group.tabs.length - 1,
+        run: () => void close('right'),
+      },
+      { label: tr('coding.editor.closeSaved'), disabled: items.every(tab => tab.dirty), run: () => void close('saved') },
+      { label: tr('coding.editor.closeAll'), run: () => void close('all') },
+      ...(target ? [
+        {
+          label: tr('coding.editor.copyPath'),
+          separator: true,
+          run: () => void (isDemo
+            ? clipboardWrite(file ? file.root.replace(/\/$/, '') + '/' + target.path : target.path)
+            : window.pixelsky!.files.copyPath(target.ref, target.path)).catch(report),
+        },
+        { label: tr('coding.editor.copyRelPath'), run: () => void clipboardWrite(target.path).catch(report) },
+        {
+          label: tr('coding.editor.addToChat'),
+          separator: true,
+          run: () => {
+            const error = sendPathToChat({ path: target.path, root: file?.root ?? '' }, false)
+            if (error) notify(error)
+          },
+        },
+        {
+          label: tr('coding.editor.revealOnDisk'),
+          separator: true,
+          disabled: isDemo || isRemoteRef(target.ref),
+          run: () => void revealPath(target.ref, target.path, notify),
+        },
+        {
+          label: tr('coding.editor.reveal'),
+          run: () => {
+            if (file) activateFile(file.id)
+            showFiles(target.ref, target.path)
+          },
+        },
+        {
+          label: tr('panes.PaneView.openWithExternalEditor'),
+          disabled: isDemo || isRemoteRef(target.ref),
+          run: () => void window.pixelsky!.editor.open(target.ref, undefined, target.path).catch(report),
+        },
+      ] : []),
+      {
+        label: tr('coding.editor.splitRight'),
         separator: true,
-        disabled: !file,
-        // 主进程按引用找真实路径：附加文件夹里的文件（「::N/…」）、远程机器上的都对
-        run: () =>
-          file &&
-          void (isDemo
-            ? navigator.clipboard.writeText(`${file.root.replace(/\/$/, '')}/${file.path}`)
-            : window.pixelsky!.files.copyPath(file.ref, file.path)),
+        disabled: !split || !!split.hint,
+        title: split?.hint,
+        run: () => {
+          activateCodeTab(id, index)
+          splitCodeRight()
+        },
       },
-      {
-        label: tr('coding.editor.copyRelPath'),
-        disabled: !file,
-        run: () => file && void navigator.clipboard.writeText(file.path),
-      },
-      { label: tr('coding.editor.reveal'), disabled: !file, run: () => codingLayout.showLeft('files') },
     ]
-  }, [files.tabs, group.tabs, active, index])
+  }
 
   return (
     <div
@@ -320,7 +366,8 @@ function EditorGroup({
         onClose={id => void closeCodeTab(id, index)}
         onMode={next => active && setCodeView(active, next, undefined, index)}
         onSplit={splitCodeRight}
-        menu={menu()}
+        menu={menu}
+        visible={visible}
       />
       {!active ? (
         empty

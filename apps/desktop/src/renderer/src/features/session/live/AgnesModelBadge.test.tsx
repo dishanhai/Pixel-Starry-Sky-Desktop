@@ -22,7 +22,7 @@ describe('AgnesModelBadge', () => {
   it('distinguishes confirmed Agnes adoption from unconfirmed model match', () => {
     const confirmed = renderBadge('agnes')
     expect(confirmed).toContain('data-agent-source="agnes"')
-    expect(confirmed).toContain('采纳 Agnes 建议')
+    expect(confirmed).toContain('Agnes 智能派遣')
     expect(confirmed).not.toContain('未确认')
 
     const matched = renderBadge('agnes-match')

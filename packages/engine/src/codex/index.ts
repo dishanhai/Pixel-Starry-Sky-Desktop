@@ -329,11 +329,8 @@ export class CodexAdapter implements EngineAdapter {
     )
     try {
       await proc.initialize()
-      this.catalogCache = await codexCatalog(proc)
-      // 目录那边已经读账号失败（连 ChatGPT 超时）：不再等第二次；引擎照常算可用，不然消息发不出去
-      const auth =
-        this.catalogCache.authType === undefined ? null : await proc.request('account/read', { refreshToken: false })
-      // 已授权的账号（ChatGPT 登录有邮箱和套餐；API Key 登录没有）
+      const { catalog, auth } = await codexCatalog(proc)
+      this.catalogCache = catalog
       const account = object(auth?.account)
       const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
       const found = { email: text(account.email), plan: text(account.planType) }
@@ -382,7 +379,10 @@ export class CodexAdapter implements EngineAdapter {
       throw new OneShotError('notInstalled', info.message ?? 'Codex 没有安装')
     if (info.status === 'unauthenticated') throw new OneShotError('notAuthorized', info.message ?? 'Codex 没有登录')
     if (info.status !== 'ready') throw new OneShotError('failed', info.message ?? 'Codex 不可用')
-    return codexOneShot(launcher, this.launchArgs(), toolEnvironment(launcher, this.env()), req, signal)
+    const env = toolEnvironment(launcher, this.env())
+    return req.requireEphemeral
+      ? codexAdvisorOneShot(launcher, env, req, signal)
+      : codexOneShot(launcher, this.launchArgs(), env, req, signal)
   }
 
   /** 旁聊：从会话的线程临时分叉、只读不审批，问一次就关（docs/ui/codex-sidechat.md）；启动配置和会话进程一样（走网关的也是） */
@@ -603,7 +603,6 @@ export class CodexAdapter implements EngineAdapter {
       ...this.sessionOptions(result.launcher, result.info.version ?? null),
       // 宿主的运行时里已经有（打开会话时从 rollout 读过，之后实时更新）：直接用，不再整读一遍 rollout。
       // 没有进程可接着跑了，还停在 running 的标成已中断（与 loadCodexRuns 一致）
-      currentSubagentFollowAdvisor: () => this.opts.launchOptions?.().subagentFollowAdvisor === true,
       currentSubagentAdvisor: () => this.opts.launchOptions?.().subagentAdvisor ?? null,
       dispatchBundle: this.opts.agnesDispatchBundle,
       evaluateSubagent: async (model, prompt, signal, candidates) => {

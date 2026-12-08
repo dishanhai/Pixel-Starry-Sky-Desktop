@@ -101,6 +101,21 @@ export class HostEvents {
     const rt = ctx.runtimes.get(id)
     if (!rt) return
     if (event.type === 'context') event = this.keepContext(id, rt, event)
+    if (event.type === 'runs') {
+      const previous = new Map(rt.snapshot.runs.agents.map(agent => [agent.id, agent]))
+      const added = event.runs.agents.filter(agent => {
+        if (agent.modelSource !== 'agnes' && agent.modelSource !== 'agnes-unadopted') return false
+        const last = previous.get(agent.id)
+        return last?.modelSource !== agent.modelSource || last.model !== agent.model
+      })
+      if (added.length) {
+        try {
+          ctx.store.saveAgnesDispatches(rt.execution ?? rt.snapshot.record, added)
+        } catch (error) {
+          log.warn('Could not save confirmed Agnes dispatches', { sessionId: id, error: String(error) })
+        }
+      }
+    }
     const before = rt.snapshot.items
     // 开始时也写一次：重开会话时条目按开始的先后排（和实时一致），没等到完成的也不会丢（读出时标成已中断）
     if (event.type === 'item_completed' || event.type === 'item_started') ctx.store.appendItem(id, event.item)

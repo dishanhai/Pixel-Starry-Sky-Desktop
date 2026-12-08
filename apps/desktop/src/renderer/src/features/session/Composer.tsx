@@ -2,6 +2,16 @@ import { translateMessage } from '../../i18n/core'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import {
   AtSign,
+  Blocks,
+  Bot,
+  FileText,
+  FolderOpen,
+  Globe,
+  ListChecks,
+  MessageSquare,
+  Plug,
+  Search,
+  Target,
   ChevronDown,
   CornerDownLeft,
   FastForward,
@@ -34,6 +44,7 @@ import {
   isChatProject,
   parseGoalCommand,
   type FileAttachment,
+  type ExtensionEntry,
 } from '@pixelsky/protocol'
 import { useAccount } from '@/features/account/useAccount'
 import type { CreditSource } from '@/features/account/platform'
@@ -75,7 +86,7 @@ import { fillPrompt } from '@/features/extpacks/prompts/model'
 import { loadPromptBody } from '@/features/extpacks/prompts/load'
 import { fileLanguage } from '@/features/editor/code/languages'
 import { getFiles } from '@/features/files/store'
-import { MentionMenu, useMentionEntries } from './MentionMenu'
+import { MentionMenu, useMentionEntries, type MentionRow } from './MentionMenu'
 import { applyMention, folderMention, insertAt, insertMention, mentionAt } from './mention'
 import { machineOf } from '@/features/machines/store'
 import { usePlatformCatalog } from '@/features/account/platform'
@@ -113,15 +124,29 @@ import { updateFiles, updateImages, useFileDraft, useImageDraft } from '@/featur
 import { AnnotationCard } from '@/features/session/attachments/AnnotationCard'
 import {
   composeWithAnnotations,
+  getAnnotationDraft,
   removeAnnotationDraft,
   setAnnotationDraft,
   useAnnotationDraft,
 } from '@/features/session/attachments/annotationDraft'
 import { isSlashCommand } from '@/features/panel/annotationText'
-import { Popover, PopoverItem } from '@/ui'
+import { ComposerAddMenu, filterAddTools, skillInsertion, type AddToolGroup } from './ComposerAddMenu'
+import { useOpenSearch } from '@/features/search/SearchProvider'
+import { useProjectConversations } from '@/features/coding/sessions'
+import { openWorkspacePicker } from '@/features/machines/store'
+import { commandDescription } from '@/i18n/commandDescriptions'
 import { ComposerInput, type ComposerInputHandle } from './composerInput/ComposerInput'
 import { PromptOptimizeButton, PromptOptimizeNote, usePromptOptimize } from './PromptOptimize'
+import { ConversationSummaryDialog } from './ConversationSummaryDialog'
+import { getEngineState } from '@/features/engine/store'
+import { Monitor, type MonitorRequest } from './aosk/Monitor'
+import { useForegroundSession } from './aosk/foreground'
+import type { StageInput } from './aosk/startTask'
+import { monitorAction, monitorCommands } from './aosk/commands'
 import { appCommandsFor, runAppCommand, typedAppCommand, type AppCommandContext } from './appCommands'
+import { composerCommands } from './commandOrder'
+import { readReplyLocally } from './readReplyLocally'
+import { useEngineState } from '@/features/engine'
 import { openBranchDialog } from './branch/store'
 import { paneActions } from '@/features/panes/store'
 import { openRightTab } from '@/features/panel/workspaceStore'
@@ -183,7 +208,9 @@ export function Composer({
   const artStyle = useThemeArtStyle(useTheme().resolved)
   const comingSoon = useComingSoon()
   const toast = useToast()
-  const { text: translate } = useI18n()
+  const { text: translate, locale } = useI18n()
+  const openSearch = useOpenSearch()
+  const recentConversations = useProjectConversations(status?.project?.id ?? null)
   const style = useComposerStyle()
   const chatgpt = style === 'chatgpt'
   // 极简模式：上面那一排浮在输入框上、不占位置，工具按钮要用时才出现（docs/ui/minimal-mode.md §13）
@@ -227,7 +254,18 @@ export function Composer({
   }, [focused])
   const fileInput = useRef<HTMLInputElement>(null)
   const [text, setText] = useComposerDraft(key)
+  const [caret, setCaret] = useState<number | null>(null)
+  const [mentionDismissed, setMentionDismissed] = useState(false)
   const optimizer = usePromptOptimize({ text, setText, sessionId: live?.sessionId ?? null })
+  const [summary, setSummary] = useState<{
+    sessionId: string
+    items: Parameters<typeof ConversationSummaryDialog>[0]['items']
+  } | null>(null)
+  const [monitorRequest, setMonitorRequest] = useState<MonitorRequest | null>(null)
+  const foreground = useForegroundSession()
+  useEffect(() => { if (!foreground) setMonitorRequest(null) }, [foreground])
+  const monitorSeq = useRef(0)
+  const monitorOwner = key + ':' + (live?.sessionId ?? '')
   const submission = useRef<{ text: string; images: string; id: string } | null>(null)
   const submitting = useRef(false)
   const [busy, setBusy] = useState(false)
@@ -239,13 +277,19 @@ export function Composer({
     if (!live) return
     const onKey = (e: KeyboardEvent): void => {
       const main = cardRef.current?.closest('main')
-      if (!main || !CYCLE_PERMISSION.match(e) || !keyForConversation(main, e)) return
+      if (!main || !keyForConversation(main, e)) return
+      if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyM') {
+        e.preventDefault()
+        setMonitorRequest({ seq: ++monitorSeq.current, owner: monitorOwner, action: 'trace' })
+        return
+      }
+      if (!CYCLE_PERMISSION.match(e)) return
       e.preventDefault()
       live.setPermissionMode(nextPermissionMode(live.permissionMode, live.permissionModes))
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [live])
+  }, [live, monitorOwner])
   const composerHeight = useLayoutSize('composerHeight')
   const autoHeight = useComposerAutoHeight()
   const [maxHeight, setMaxHeight] = useState(LINE_HEIGHT * MAX_ROWS + paddingY)
@@ -271,13 +315,35 @@ export function Composer({
   const account = useAccount()
   const settings = useSettings()
   const demoSource = useDemoSourceController()
-  const commands = useCommands(live?.sessionId, live?.engine?.id),
+  const commands = useCommands(live?.sessionId, (live ?? demoSource).engine?.id),
     listId = useId()
   // 扩展提示词跟技能命令一起出现在「/」菜单里；要选中内容的提示词只在编辑器里有选中时才列出
   const promptCommands = usePromptCommands(!!activeEditorSelection())
   // 「/resume」是像素星空自己的命令（接着终端里的 Claude Code / Codex 会话）：执行者是 Claude Code 或 Codex 才有；引擎哪天也给了同名命令就丢掉它的
   const resumeWorkspace = composerWorkspace(live?.sessionId, status, draftKey)
   const resumeEngineId = (live ?? demoSource).engine?.id
+  const extensionScope = JSON.stringify([resumeWorkspace, resumeEngineId])
+  const [toolbarExtensions, setToolbarExtensions] = useState<{ scope: string; items: Pick<ExtensionEntry, 'id' | 'kind' | 'name' | 'description'>[] }>()
+  const toolbarOpen = addMenu || (!mentionDismissed && caret !== null && !!mentionAt(text, caret))
+  const extensions = toolbarOpen && toolbarExtensions?.scope === extensionScope ? toolbarExtensions.items : []
+  useEffect(() => {
+    const bridge = window.pixelsky?.extensions
+    if (!toolbarOpen || !bridge) return
+    let active = true
+    const refresh = () => void bridge.state(resumeWorkspace).then(state => {
+      if (active) setToolbarExtensions({
+        scope: extensionScope,
+        items: state.entries.filter(entry => entry.enabled && (!entry.engines?.length ||
+          entry.engines.some(engine => engine === resumeEngineId)) && (entry.kind === 'plugin' || entry.kind === 'mcp'))
+          .map(({ id, kind, name, description }) => ({ id, kind, name, description })),
+      })
+    }).catch(() => { if (active) setToolbarExtensions(undefined) })
+    refresh()
+    const stop = bridge.onChange(refresh)
+    return () => { active = false; stop() }
+    // Workspace identity is serialized into extensionScope.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toolbarOpen, extensionScope])
   // 聊天没有项目目录：只有 Codex 能接，列的是项目外的会话（codex-resume.md §12）；Claude 不给
   const resumeCommand = useResumeCommand(
     isChatProject(status?.project?.id) && resumeEngineId !== 'codex' ? null : resumeEngineId,
@@ -287,15 +353,36 @@ export function Composer({
   const sessionActions = useSessionActions()
   const appMode = useAppMode()
   const [effortOpen, setEffortOpen] = useState(false)
+  const commandTarget = sessionTarget(live?.sessionId ?? null)
+  const lastReply = useEngineState(state => live?.sessionId ? state.snapshots[live.sessionId]?.items.findLast(
+    item => item.kind === 'assistant' && item.status === 'completed' && !!item.text.trim(),
+  ) : undefined)
+  const pinned = useEngineState(state => !!(live?.sessionId && (state.snapshots[live.sessionId]?.record.pinnedAt ??
+    state.sessions.find(session => session.record.id === live.sessionId)?.record.pinnedAt)))
+  const openConnectors = (): void => {
+    if (appMode === 'code') settings.openSettings('plugins')
+    else openRightTab('connectors')
+  }
   const appContext: AppCommandContext | null = live
     ? {
         live,
         newChat: () => paneActions.open(null),
         fork: () => live.sessionId && openBranchDialog(live.sessionId),
         openSide: onOpenSide ?? null,
-        archive: sessionTarget(live.sessionId)
-          ? () => void sessionActions.requestResult('archive', sessionTarget(live.sessionId)!)
-          : null,
+        archive: commandTarget ? () => void sessionActions.requestResult('archive', commandTarget) : null,
+        rename: commandTarget && !sessionActions.busy ? () => sessionActions.request('rename', commandTarget) : undefined,
+        pin: commandTarget && !sessionActions.busy ? () => sessionActions.request('pin', commandTarget) : undefined,
+        pinned,
+        openConnectors,
+        voice: () => voiceToggle.current(),
+        study: () => {
+          const prompt = tr('appCommand.studyDraft')
+          setText(prompt)
+          placeCaret(prompt.length)
+        },
+        read: lastReply?.kind === 'assistant' && typeof window.speechSynthesis !== 'undefined'
+          ? () => readReplyLocally(lastReply.text, locale, () => toast(tr('appCommand.readUnavailable')))
+          : undefined,
         openModelMenu: () => setMenuOpen(true),
         openEffortMenu: () => setEffortOpen(true),
         openOverview: appMode === 'code' ? null : () => openRightTab('overview'),
@@ -306,16 +393,18 @@ export function Composer({
   // 只在列表（名字、说明）变了时换新数组：上下文每次渲染都是新的
   const appKey = appList.map(c => `${c.name}:${c.description}`).join('|')
   const appCommands = useMemo(() => appList, [appKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const hasLive = !!live
+  const aoskCommands = useMemo(
+    () =>
+      hasLive
+        ? monitorCommands([...commands, ...appCommands, ...promptCommands, ...(resumeCommand ? [resumeCommand] : [])])
+        : [],
+    [hasLive, commands, appCommands, promptCommands, resumeCommand],
+  )
   const menuCommands = useMemo(() => {
     // 引擎哪天也给了同名命令就丢掉它的（同 /resume）
-    const taken = new Set([...(resumeCommand ? ['resume'] : []), ...appCommands.map(c => c.name)])
-    return [
-      ...commands.filter(c => !(c.invocation !== 'skill' && taken.has(c.name))),
-      ...promptCommands,
-      ...(resumeCommand ? [resumeCommand] : []),
-      ...appCommands,
-    ]
-  }, [commands, promptCommands, resumeCommand, appCommands])
+    return composerCommands(commands, [...(resumeCommand ? [resumeCommand] : []), ...appCommands, ...aoskCommands], promptCommands)
+  }, [commands, promptCommands, resumeCommand, appCommands, aoskCommands])
   const [commandIndex, setCommandIndex] = useState(0),
     [commandDismissed, setCommandDismissed] = useState(false)
   const commandQuery = /^[/$]([^\s]*)$/.exec(text)?.[1].toLowerCase()
@@ -327,23 +416,67 @@ export function Composer({
             command =>
               (commandPrefix === '$' ? command.invocation === 'skill' : command.invocation !== 'skill') &&
               (command.name.toLowerCase().includes(commandQuery) ||
-                (command.invocation === 'prompt' && command.prompt.title.toLowerCase().includes(commandQuery))),
+                (command.invocation === 'prompt' ? command.prompt.title + ' ' + (command.prompt.description ?? '')
+                  : command.invocation === 'app' ? command.description : commandDescription(command, locale))
+                  .toLowerCase().includes(commandQuery)),
           )
         : [],
-    [menuCommands, commandQuery, commandDismissed, commandPrefix],
+    [menuCommands, commandQuery, commandDismissed, commandPrefix, locale],
   )
   const activeCommandIndex = Math.min(commandIndex, Math.max(0, commandMatches.length - 1))
   // 输入 @ 引用项目文件（docs/ui/workbench-ux-3.md §2.6）：光标前是 @ 词时弹出文件列表
   const canMention = !!live && !!window.pixelsky?.files
   const mentionListId = useId()
-  const [caret, setCaret] = useState<number | null>(null)
-  const [mentionDismissed, setMentionDismissed] = useState(false)
   const [mentionIndex, setMentionIndex] = useState(0)
   const mentionTarget = canMention ? folderWorkspace(live?.sessionId, status, draftKey) : null
   const mention =
-    mentionTarget && caret !== null && commandQuery === undefined && !mentionDismissed ? mentionAt(text, caret) : null
+    canMention && caret !== null && commandQuery === undefined && !mentionDismissed ? mentionAt(text, caret) : null
   const mentions = useMentionEntries(mentionTarget, mention?.query ?? null)
-  const activeMentionIndex = Math.min(mentionIndex, Math.max(0, mentions.entries.length - 1))
+  const mentionRows: MentionRow[] = []
+  if (mention) {
+    const groups = filterAddTools([
+      { id: 'tools', label: tr('composer.mention.group.tools'), tools: [
+        { id: 'mention-attach', label: tr('composer.file.add'), icon: Paperclip, run: () => fileInput.current?.click() },
+        { id: 'mention-search', label: tr('composer.addTools.search'), icon: Search,
+          run: () => requestAnimationFrame(openSearch) },
+        ...(canCloudImage ? [{ id: 'mention-image', label: tr('cloudImage.menu'), icon: ImageIcon,
+          run: () => { setCloudImage(initialOptions(cloudGroups)); ref.current?.focus() } }] : []),
+        { id: 'mention-connectors', label: tr('composer.addTools.connectors'), icon: Plug, run: openConnectors },
+        { id: 'mention-plugins', label: tr('composer.addTools.managePlugins'), icon: Blocks,
+          run: () => settings.openSettings('plugins') },
+        ...extensions.map(entry => ({
+          id: 'mention-extension:' + entry.id, label: entry.name, detail: entry.description,
+          icon: entry.kind === 'mcp' ? Plug : Blocks,
+          run: entry.kind === 'mcp' ? openConnectors : () => settings.openSettings('plugins'),
+        })),
+      ] },
+      { id: 'skills', label: tr('composer.mention.group.skills'), tools: menuCommands.flatMap(command =>
+        command.invocation === 'skill' && skillInsertion(command.name, '') ? [{
+          id: 'mention-skill:' + command.name, label: command.name, detail: commandDescription(command, locale),
+          icon: Blocks, run: () => {
+            if (caret === null) return
+            const insert = skillInsertion(command.name, text.slice(0, mention.start))
+            if (!insert) return
+            const next = insertAt(text, mention.start, caret, insert)
+            setText(next.text)
+            setCommandDismissed(true)
+            placeCaret(next.caret)
+          },
+        }] : [],
+      ) },
+      { id: 'chats', label: tr('composer.mention.group.chats'), tools: recentConversations
+        .filter(chat => chat.id !== live?.sessionId)
+        .map(chat => ({ id: 'mention-chat:' + chat.id, label: chat.title, detail: tr('composer.addTools.openChat'),
+          icon: MessageSquare, run: () => paneActions.open(chat.id) })) },
+    ], mention.query)
+    const shortcuts = groups.flatMap(group => group.tools.slice(0, group.id === 'chats' ? 5 : 20)
+      .map(tool => ({ kind: group.id as 'tools' | 'skills' | 'chats', tool })))
+    const files = mentions.entries.map(file => ({ kind: 'file' as const, file }))
+    if (mention.query) mentionRows.push(...files, ...shortcuts)
+    else mentionRows.push(...shortcuts.filter(row => row.kind === 'tools'),
+      ...files, ...shortcuts.filter(row => row.kind !== 'tools'))
+  }
+  const activeMentionIndex = Math.min(mentionIndex, Math.max(0, mentionRows.length - 1))
   useEffect(() => {
     setCommandIndex(0)
     setCommandDismissed(false)
@@ -377,11 +510,13 @@ export function Composer({
     if (command?.invocation === 'app') {
       // 菜单里选中：输入框里只有刚敲的「/resu」这一个词（commandQuery 的正则要求整段文字就是它），清掉，回到敲「/」之前
       setText('')
-      if (command.name === 'resume') openResume()
+      const action = monitorAction(command.name, aoskCommands)
+      if (action) setMonitorRequest({ seq: ++monitorSeq.current, owner: monitorOwner, action })
+      else if (command.name === 'resume') openResume()
       else if (appContext) {
         setCommandDismissed(true)
         const refused = runAppCommand(command.name, appContext)
-        if (refused) setError(refused)
+        if (refused) { setText(text); setError(refused) }
       }
     } else if (command?.invocation === 'prompt') {
       setCommandDismissed(true)
@@ -418,6 +553,12 @@ export function Composer({
       setCaret(at)
     })
   }
+  const supportsGoal = ['codex', 'claude', 'omp'].includes(resumeEngineId ?? '')
+  const draftGoal = (): void => {
+    if (text.trim()) return
+    setText('/goal ')
+    placeCaret(6)
+  }
   // 语音输入（docs/ui/voice-input.md）：识别出的文字放到光标处，不自动发送
   const voice = useVoiceInput({
     onText: spoken => {
@@ -446,11 +587,20 @@ export function Composer({
     return () => window.removeEventListener('keydown', onKey)
   }, [])
   const chooseMention = (index: number): void => {
-    const entry = mentions.entries[index]
+    const entry = mentionRows[index]
     if (!entry || !mention || caret === null) return
-    const next = applyMention(text, mention, caret, entry)
-    setText(next.text)
-    placeCaret(next.caret)
+    if (entry.kind === 'file') {
+      const next = applyMention(text, mention, caret, entry.file)
+      setText(next.text)
+      placeCaret(next.caret)
+      return
+    }
+    if (entry.kind !== 'skills') {
+      const next = insertAt(text, mention.start, caret, '')
+      setText(next.text)
+    }
+    setMentionDismissed(true)
+    entry.tool.run()
   }
 
   const requestSource = (next: CreditSource): void => {
@@ -828,6 +978,33 @@ export function Composer({
       ref.current?.focus()
     }
   }
+  async function releaseDraft(sent: string | null, sentAnnotations: boolean) {
+    if (sentAnnotations && getAnnotationDraft(key) === annotationDraft) setAnnotationDraft(key, null)
+    releaseStaged(textFiles.flatMap(file => (file.staged && file.path ? [file.path] : [])))
+    if (sent !== null) setText(current => (current === sent ? '' : current))
+    const sentIds = new Set([...images, ...textFiles].map(file => file.id))
+    if (images.length) await updateImages(key, current => current.filter(image => !sentIds.has(image.id)))
+    if (textFiles.length) await updateFiles(key, current => current.filter(file => !sentIds.has(file.id)))
+  }
+  async function withOrchestrationDraft(goal: string, send: (compose: StageInput) => Promise<void>) {
+    if (submitting.current || pendingReads.current || imageDraft.loading || fileDraft.loading)
+      throw Error(tr('aosk.busy'))
+    submitting.current = true
+    setBusy(true)
+    let sentAnnotations = false
+    try {
+      await send(instruction => {
+        const message = composeWithAnnotations(instruction, images, annotationDraft)
+        sentAnnotations = message.sent
+        return { text: message.text, attachments: message.images, files: textFiles }
+      })
+      await releaseDraft(text.trim() === goal.trim() ? text : null, sentAnnotations)
+    } finally {
+      submitting.current = false
+      setBusy(false)
+    }
+  }
+
   /** jump：运行中发出后马上插队（docs/ui/queue-ctrl-enter.md）；空闲时和普通发送一样 */
   const submit = async (jump = false): Promise<void> => {
     if (cloudImage && canCloudImage) return submitCloudImage(cloudImage)
@@ -845,6 +1022,17 @@ export function Composer({
       return
     }
     // 手打 /resume [关键词 | 完整 id] 回车：打开选择框，不发给 Claude
+    const match = /^\/([a-z-]+)(?:\s+([\s\S]+))?$/.exec(text.trim())
+    const action = match && monitorAction(match[1], aoskCommands)
+    if (action) {
+      if (match[2] && !['orchestrate', 'plan', 'replan', 'budget', 'optimize'].includes(action)) {
+        setError(tr('aosk.terminal'))
+        return
+      }
+      setText(['optimize', 'orchestrate', 'plan'].includes(action) ? (match[2] ?? '') : '')
+      setMonitorRequest({ seq: ++monitorSeq.current, owner: monitorOwner, action, argument: match[2] })
+      return
+    }
     const resume = resumeCommand ? parseResumeCommand(text) : null
     if (resume) {
       openResume(resume)
@@ -852,10 +1040,10 @@ export function Composer({
     }
     // 手打整段 /fast、/plan 这类回车：像素星空自己处理，不发给 Codex；带参数的、表里没有的照旧发
     const typed = appContext ? typedAppCommand(text) : null
-    if (typed && appCommands.some(c => c.name === typed)) {
+    if (typed && menuCommands.some(c => c.invocation === 'app' && c.name === typed)) {
+      setText('')
       const refused = runAppCommand(typed, appContext!)
-      if (refused) setError(refused)
-      else setText('')
+      if (refused) { setText(text); setError(refused) }
       return
     }
     if (!live) {
@@ -905,13 +1093,7 @@ export function Composer({
       // 插队没成（正在停止等）：消息已经在队列里，输入框照常清空，原因显示出来
       // shortcut: 入队后这一轮刚好结束、消息已自己发出时也会报「已经开始交付」，常见了再按回执区分
       if (jumpId) void live.runQueuedNow(jumpId).catch((err: Error) => setError(err.message))
-      if (message.sent) setAnnotationDraft(key, null)
-      // 发出去的暂存副本归消息了：之后分叉、回退放回输入框再移除，不能删它
-      releaseStaged(textFiles.flatMap(file => (file.staged && file.path ? [file.path] : [])))
-      setText(current => (current === sent ? '' : current))
-      const sentIds = new Set([...images, ...textFiles].map(attachment => attachment.id))
-      if (images.length) await updateImages(key, current => current.filter(image => !sentIds.has(image.id)))
-      if (textFiles.length) await updateFiles(key, current => current.filter(file => !sentIds.has(file.id)))
+      await releaseDraft(sent, message.sent)
       submission.current = null
     } catch (err) {
       setError((err as Error).message)
@@ -967,12 +1149,12 @@ export function Composer({
         return
       }
       // 列表还是上一次查询的结果（新的正在找）时，Enter / Tab 先不选，免得选中旧结果
-      if (mentions.entries.length && ['ArrowDown', 'ArrowUp', 'Tab', 'Enter'].includes(e.key) && !e.shiftKey) {
+      if (mentionRows.length && ['ArrowDown', 'ArrowUp', 'Tab', 'Enter'].includes(e.key) && !e.shiftKey) {
         e.preventDefault()
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          const n = mentions.entries.length
+          const n = mentionRows.length
           setMentionIndex(index => (Math.min(index, n - 1) + (e.key === 'ArrowDown' ? 1 : -1) + n) % n)
-        } else if (!mentions.loading) chooseMention(activeMentionIndex)
+        } else chooseMention(activeMentionIndex)
         return
       }
     }
@@ -1065,6 +1247,93 @@ export function Composer({
   )
 
   // 「＋」和它的菜单：平时在工具行最左，极简模式在输入行最左
+  const addTools: AddToolGroup[] = addMenu ? [
+    { id: 'add', label: tr('composer.addTools.add'), tools: [
+      { id: 'file', label: tr('composer.file.add'), icon: Paperclip, run: () => fileInput.current?.click() },
+      ...(window.pixelsky && machineOf(resumeWorkspace?.sessionId ?? resumeWorkspace?.projectId) === 'local' ? [{
+        id: 'folder', label: tr('composer.addTools.folder'), icon: FolderOpen,
+        run: () => void window.pixelsky!.engine.pickFolders().then(paths => { if (paths) addFolders(paths) })
+          .catch((error: Error) => setError(error.message)),
+      }] : []),
+      ...(status?.canPickProject ? [{
+        id: 'project', label: tr('composer.addTools.project'), detail: tr('composer.addTools.projectDetail'),
+        icon: FolderOpen, run: () => openWorkspacePicker(),
+      }] : []),
+      ...(canMention ? [{
+        id: 'mention', label: tr('composer.menu.file'), hint: '@', icon: AtSign,
+        run: () => {
+          const sel = ref.current?.selection() ?? { from: text.length, to: text.length }
+          const next = insertMention(text, sel.from, sel.to)
+          setText(next.text)
+          placeCaret(next.caret)
+        },
+      }] : []),
+      ...(supportsGoal ? [{
+        id: 'goal', label: tr('composer.addTools.goal'), detail: tr('composer.addTools.goalDetail'), icon: Target,
+        disabled: !!text.trim(), run: draftGoal,
+      }] : []),
+      ...(live?.sessionId && window.pixelsky?.ai.summarizeConversation ? [{
+        id: 'summarize', label: tr('conversationSummary.title'), detail: tr('conversationSummary.menuHint'), icon: FileText,
+        run: () => {
+          const sessionId = live.sessionId
+          if (!sessionId) return
+          setSummary({ sessionId, items: getEngineState().snapshots[sessionId]?.items ?? [] })
+        },
+      }] : []),
+      ...(live?.permissionModes.includes('plan') ? [{
+        id: 'plan', label: tr('composer.addTools.plan'), detail: tr('composer.addTools.planDetail'),
+        icon: ListChecks, disabled: live.planning, run: () => void live.setPlanning(true),
+      }] : []),
+      ...(canCloudImage ? [{
+        id: 'image', label: tr('cloudImage.menu'), icon: ImageIcon,
+        run: () => { setCloudImage(initialOptions(cloudGroups)); ref.current?.focus() },
+      }] : []),
+      ...(menuCommands.length > 0 ? [{
+        id: 'command', label: tr('composer.menu.command'), hint: '/', icon: SquareSlash, disabled: !!text.trim(),
+        detail: text.trim() ? tr('composer.menu.commandAtStart') : undefined,
+        run: () => { setText('/'); placeCaret(1) },
+      }] : []),
+    ] },
+    { id: 'plugins', label: tr('composer.addTools.plugins'), tools: [
+      ...menuCommands.flatMap(command => command.invocation === 'skill' && skillInsertion(command.name, '') ? [{
+        id: 'skill:' + command.name, label: command.name, detail: commandDescription(command, locale), icon: Blocks,
+        run: () => {
+          const sel = ref.current?.selection() ?? { from: text.length, to: text.length }
+          const insert = skillInsertion(command.name, text.slice(0, sel.from))
+          if (!insert) return
+          const next = insertAt(text, sel.from, sel.to, insert)
+          setText(next.text)
+          setCommandDismissed(true)
+          placeCaret(next.caret)
+        },
+      }] : []),
+      ...extensions.filter(entry => entry.kind === 'plugin').map(entry => ({
+        id: 'plugin:' + entry.id, label: entry.name, detail: entry.description, icon: Blocks,
+        run: () => settings.openSettings('plugins'),
+      })),
+      { id: 'manage-plugins', label: tr('composer.addTools.managePlugins'), icon: Blocks, run: () => settings.openSettings('plugins') },
+    ] },
+    { id: 'apps', label: tr('composer.addTools.apps'), tools: [
+      ...extensions.filter(entry => entry.kind === 'mcp').map(entry => ({
+        id: 'mcp:' + entry.id, label: entry.name, detail: entry.description, icon: Plug,
+        run: openConnectors,
+      })),
+      { id: 'connectors', label: tr('composer.addTools.connectors'), icon: Plug, run: openConnectors },
+    ] },
+    { id: 'agents', label: tr('composer.addTools.agents'), tools: live && (resumeEngineId === 'codex' || resumeEngineId === 'claude') ? [
+      { id: 'manage-agents', label: tr('composer.addTools.manageAgents'), icon: Bot, run: () => settings.openSettings('subagents') },
+    ] : [] },
+    { id: 'files-chats', label: tr('composer.addTools.filesChats'), tools: [
+      { id: 'search', label: tr('composer.addTools.search'), icon: Search, run: () => requestAnimationFrame(openSearch) },
+      ...recentConversations.filter(chat => chat.id !== live?.sessionId).slice(0, 5).map(chat => ({
+        id: 'chat:' + chat.id, label: chat.title, detail: tr('composer.addTools.openChat'),
+        icon: MessageSquare, run: () => paneActions.open(chat.id),
+      })),
+    ] },
+    { id: 'pages', label: tr('composer.addTools.pages'), tools: [
+      { id: 'browser', label: tr('composer.addTools.browser'), icon: Globe, run: () => openRightTab('browser') },
+    ] },
+  ] : []
   const addControl = (
     <span className="relative">
       <IconButton
@@ -1072,6 +1341,8 @@ export function Composer({
         label={tr('composer.menu.add')}
         size={inRow ? 24 : 32}
         active={addMenu}
+        aria-haspopup="dialog"
+        aria-expanded={addMenu}
         onClick={() => setAddMenu(value => !value)}
       />
       <input
@@ -1086,64 +1357,15 @@ export function Composer({
         }}
       />
       {/* 「+」菜单：图片或文件 / 引用文件（@）/ 命令（/），docs/ui/workbench-ux-3.md §2.6 */}
-      <Popover open={addMenu} onClose={() => setAddMenu(false)} side="top" offset={8} className="w-52">
-        <PopoverItem
-          icon={<Paperclip size={15} strokeWidth={1.5} />}
-          onClick={() => {
-            setAddMenu(false)
-            fileInput.current?.click()
-          }}
-        >
-          {tr('composer.file.add')}
-        </PopoverItem>
-        {canCloudImage && (
-          <PopoverItem
-            icon={<ImageIcon size={15} strokeWidth={1.5} />}
-            onClick={() => {
-              setAddMenu(false)
-              setCloudImage(initialOptions(cloudGroups))
-              ref.current?.focus()
-            }}
-          >
-            {tr('cloudImage.menu')}
-          </PopoverItem>
-        )}
-        {canMention && (
-          <PopoverItem
-            icon={<AtSign size={15} strokeWidth={1.5} />}
-            hint="@"
-            onClick={() => {
-              setAddMenu(false)
-              const sel = ref.current?.selection() ?? { from: text.length, to: text.length }
-              const next = insertMention(text, sel.from, sel.to)
-              setText(next.text)
-              placeCaret(next.caret)
-            }}
-          >
-            {tr('composer.menu.file')}
-          </PopoverItem>
-        )}
-        {menuCommands.length > 0 && (
-          <PopoverItem
-            icon={<SquareSlash size={15} strokeWidth={1.5} />}
-            hint="/"
-            disabled={!!text.trim()}
-            title={text.trim() ? tr('composer.menu.commandAtStart') : undefined}
-            onClick={() => {
-              setAddMenu(false)
-              setText('/')
-              placeCaret(1)
-            }}
-          >
-            {tr('composer.menu.command')}
-          </PopoverItem>
-        )}
-      </Popover>
+      <ComposerAddMenu open={addMenu} onClose={() => setAddMenu(false)} groups={addTools} />
     </span>
   )
 
   return (
     <>
+      {summary && summary.sessionId === live?.sessionId && (
+        <ConversationSummaryDialog key={summary.sessionId} items={summary.items} onClose={() => setSummary(null)} />
+      )}
       {live && (
         <GoalBar
           sessionId={live.sessionId}
@@ -1258,7 +1480,7 @@ export function Composer({
           {mention && (
             <MentionMenu
               id={mentionListId}
-              entries={mentions.entries}
+              entries={mentionRows}
               loading={mentions.loading}
               selected={activeMentionIndex}
               onChoose={chooseMention}
@@ -1424,7 +1646,7 @@ export function Composer({
               ariaActiveDescendant={
                 commandMatches.length
                   ? `${listId}-${activeCommandIndex}`
-                  : mention && mentions.entries.length
+                  : mention && mentionRows.length
                     ? `${mentionListId}-${activeMentionIndex}`
                     : undefined
               }
@@ -1519,6 +1741,17 @@ export function Composer({
               <PromptOptimizeButton po={optimizer} text={text} />
             </span>
           )}
+          {live && foreground && (
+            <Monitor
+              key={monitorOwner}
+              request={monitorRequest?.owner === monitorOwner ? monitorRequest : null}
+              live={live}
+              optimizer={optimizer}
+              text={text}
+              attached={!!(images.length || textFiles.length || annotationDraft || pendingReads.current)}
+              withDraft={withOrchestrationDraft}
+            />
+          )}
 
           <div data-composer-fold className="flex-1" />
 
@@ -1532,7 +1765,13 @@ export function Composer({
                 onRequestChoice={requestChoice}
               />
               <span data-composer-fold className="contents">
-                <EffortMenu live={live} open={effortOpen} onOpenChange={setEffortOpen} />
+                <EffortMenu
+                  live={live}
+                  open={effortOpen}
+                  onOpenChange={setEffortOpen}
+                  onGoal={supportsGoal ? draftGoal : undefined}
+                  goalDraftBlocked={!!text.trim()}
+                />
               </span>
             </>
           ) : (
@@ -1560,12 +1799,14 @@ export function Composer({
           <span data-composer-quota data-composer-fold className="contents">
             <QuotaButton
               controller={live ?? demoSource}
+              model={live?.model}
+              effort={live?.effort ?? (live ? null : composer.effort)}
               sessionId={sessionId}
               onOpenChannels={() => setMenuOpen(true)}
             />
           </span>
+          <AgnesChip sessionId={sessionId} />
           <span data-composer-fold className="contents">
-            <AgnesChip sessionId={sessionId} />
             <ContextWindowButton sessionId={sessionId} engine={(live ?? demoSource).engine?.id ?? 'claude'} />
           </span>
         </div>

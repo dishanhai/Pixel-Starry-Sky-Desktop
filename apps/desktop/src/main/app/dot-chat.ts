@@ -91,8 +91,9 @@ export function initDotChat(ctx: AppContext, showMain: () => BrowserWindow): voi
   )
   ipc.handle(
     'dotChat:file',
-    async (event, value: unknown, fileId: unknown) => {
+    async (event, value: unknown, fileId: unknown, infoOnly?: unknown) => {
       const { key, signal } = bind(event.sender, value)
+      if (infoOnly === true) return sessions.fileInfo(key, fileId, signal)
       const file = await sessions.download(key, fileId, signal)
       return { name: file.name, mime: file.mime, dataBase64: Buffer.from(file.data).toString('base64') }
     },

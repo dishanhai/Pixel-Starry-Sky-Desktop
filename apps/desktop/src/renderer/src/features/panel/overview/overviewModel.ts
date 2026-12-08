@@ -1,5 +1,13 @@
 // 概况面板的纯逻辑（docs/ui/session-overview-impl.md）
-import type { ApprovalRequest, ContextWindow, Item, McpReport, McpOpKind, TurnUsage } from '@pixelsky/protocol'
+import type {
+  ApprovalRequest,
+  CodexCacheCounts,
+  ContextWindow,
+  Item,
+  McpReport,
+  McpOpKind,
+  TurnUsage,
+} from '@pixelsky/protocol'
 import { tr } from '@/i18n/core'
 import { isTurnUser, type TurnChanges, type TurnFile } from '@/features/coding/ai/turnChangesModel'
 import { contextLabel, contextPercentage } from '@/features/session/contextData'
@@ -20,12 +28,56 @@ import type { SessionPr } from '../../../../../shared/types/session-status'
 import { displayName, type Connector, type ConnectorStatus } from '../connectors/connectorsModel'
 import { checkAttentionKey } from './attentionDismissed'
 
+export const INSPECTOR_LAYOUTS = {
+  default: [],
+  coding: ['progress', 'routing', 'agents', 'context', 'changes', 'checks', 'git', 'pr'],
+  orchestration: ['goal', 'progress', 'aosk', 'supervisor', 'workflow', 'routing', 'agents', 'usage', 'queue', 'checkpoints'],
+  debugging: ['hooks', 'transport', 'processes', 'timeline', 'checks', 'mcp'],
+  design: ['outputs', 'changes', 'checks'],
+  performance: ['telemetry', 'performance', 'usage', 'processes', 'context', 'checks'],
+  release: ['checks', 'outputs', 'changes', 'git', 'pr', 'env'],
+  minimal: ['progress', 'goal', 'routing', 'agents', 'hooks'],
+} as const
+export type InspectorLayout = keyof typeof INSPECTOR_LAYOUTS
+export const INSPECTOR_DENSITIES = ['compact', 'standard', 'wide'] as const
+export type InspectorDensity = (typeof INSPECTOR_DENSITIES)[number]
+
 export interface OverviewPrefs {
   collapsed: string[]
   hidden: string[]
+  order?: string[]
+  pinned?: string[]
+  layout?: InspectorLayout
+  density?: InspectorDensity
+  aoskDefaultsApplied?: true
 }
 
-export const DEFAULT_OVERVIEW_PREFS: OverviewPrefs = { collapsed: [], hidden: [] }
+export const DEFAULT_OVERVIEW_PREFS: OverviewPrefs = {
+  collapsed: [
+    'context',
+    'mcp',
+    'usage',
+    'loaded',
+    'goal',
+    'routing',
+    'agents',
+    'transport',
+    'hooks',
+    'workflow',
+    'aosk',
+    'supervisor',
+    'memory',
+    'processes',
+    'timeline',
+    'checkpoints',
+    'performance',
+    'queue',
+    'git',
+    'telemetry',
+  ],
+  hidden: [],
+  aoskDefaultsApplied: true,
+}
 
 const strings = (v: unknown): string[] | null =>
   Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : null
@@ -34,9 +86,40 @@ export function parseOverviewPrefs(raw: unknown): OverviewPrefs {
   if (!raw || typeof raw !== 'object') return DEFAULT_OVERVIEW_PREFS
   const v = raw as Record<string, unknown>
   return {
-    collapsed: strings(v.collapsed) ?? DEFAULT_OVERVIEW_PREFS.collapsed,
+    collapsed: strings(v.collapsed)
+      ? [...new Set([...(strings(v.collapsed) ?? []), ...(v.aoskDefaultsApplied === true ? [] : ['aosk', 'supervisor'])])]
+      : DEFAULT_OVERVIEW_PREFS.collapsed,
+    aoskDefaultsApplied: true,
     hidden: strings(v.hidden) ?? DEFAULT_OVERVIEW_PREFS.hidden,
+    ...(typeof v.layout === 'string' && Object.hasOwn(INSPECTOR_LAYOUTS, v.layout)
+      ? { layout: v.layout as InspectorLayout }
+      : {}),
+    ...(INSPECTOR_DENSITIES.some(density => density === v.density) ? { density: v.density as InspectorDensity } : {}),
+    ...(Array.isArray(v.order) ? { order: [...new Set(strings(v.order)!)] } : {}),
+    ...(Array.isArray(v.pinned) ? { pinned: [...new Set(strings(v.pinned)!)] } : {}),
   }
+}
+
+// Required alerts stay above pins; pins do not overwrite the user's underlying order.
+export function orderedOverview<T extends { id: string; required?: boolean }>(
+  modules: readonly T[],
+  prefs: OverviewPrefs,
+): T[] {
+  const byId = new Map(modules.map(module => [module.id, module]))
+  const ids = [...new Set([...(prefs.order ?? []), ...byId.keys()])]
+  const ordered = ids.flatMap(id => {
+    const module = byId.get(id)
+    return module ? [module] : []
+  })
+  const pinned = new Set(prefs.pinned)
+  const groups: readonly string[] = INSPECTOR_LAYOUTS[prefs.layout ?? 'default']
+  const remaining = ordered.filter(module => !module.required && !pinned.has(module.id))
+  return [
+    ...ordered.filter(module => module.required),
+    ...ordered.filter(module => !module.required && pinned.has(module.id)),
+    ...remaining.filter(module => groups.includes(module.id)),
+    ...(prefs.layout === 'minimal' ? [] : remaining.filter(module => !groups.includes(module.id))),
+  ]
 }
 
 /** 进度卡片要不要停靠到概况：右栏开着、这个会话是当前窗格的、右栏选中概况。右栏只跟当前窗格，所以最多一份停靠 */
@@ -127,13 +210,31 @@ export function sessionUsage(items: readonly Item[]): SessionUsage | null {
     finished = false
   const usage: TurnUsage = { models: {}, durationMs: 0 }
   const perTurn: number[] = []
+  const seenStats = new Set<string>()
+  const addCache = (prior: CodexCacheCounts | undefined, next: CodexCacheCounts): CodexCacheCounts =>
+    !prior
+      ? { ...next }
+      : {
+          input: prior.input + next.input,
+          read: prior.read === null || next.read === null ? null : prior.read + next.read,
+        }
   for (const item of items) {
     if (isTurnUser(item)) {
       turns++
       perTurn.push(0)
     }
-    if (item.kind !== 'turn_stats') continue
+    if (item.kind !== 'turn_stats' || seenStats.has(item.id)) continue
+    seenStats.add(item.id)
     finished = true
+    const scopes = item.usage.codexCache
+    if (scopes) {
+      const combined = usage.codexCache
+      const agents = scopes.agents ? addCache(combined?.agents, scopes.agents) : combined?.agents
+      usage.codexCache = {
+        main: addCache(combined?.main, scopes.main),
+        ...(agents ? { agents } : {}),
+      }
+    }
     if (!perTurn.length) perTurn.push(0)
     usage.durationMs += item.usage.durationMs ?? 0
     if (item.usage.settlement) usage.settlement ??= item.usage.settlement

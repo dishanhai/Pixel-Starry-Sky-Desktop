@@ -1,4 +1,16 @@
 export const sessionMessages = {
+  'session.memory.close': { zh: "关闭", en: "Close" },
+  'session.memory.citations': { zh: "引用的记忆", en: "Referenced memories" },
+  'session.memory.citationsCount': { zh: "引用的记忆 {n}", en: "Referenced memories {n}" },
+  'session.memory.calls': { zh: "记忆调用追踪", en: "Memory call trace" },
+  'session.memory.callsCount': { zh: "记忆调用 {n}", en: "Memory calls {n}" },
+  'session.memory.read': { zh: "读取记忆", en: "Read memory" },
+  'session.memory.write': { zh: "写入记忆", en: "Write memory" },
+  'session.memory.status.running': { zh: "进行中", en: "Running" },
+  'session.memory.status.completed': { zh: "已完成", en: "Completed" },
+  'session.memory.status.failed': { zh: "失败", en: "Failed" },
+  'session.memory.status.declined': { zh: "已拒绝", en: "Declined" },
+  'session.memory.status.interrupted': { zh: "已中断", en: "Interrupted" },
   // 「下一步」框（docs/ui/next-step.md）
   'session.nextStep.title': { zh: '下一步', en: 'Next step' },
   // 轮次跳转条（docs/ui/turn-rail.md）
@@ -100,6 +112,9 @@ export const sessionMessages = {
     en: '“{title}” is released after the idle time in settings again',
   },
   // 本次对话的用量：侧栏会话右键菜单、输入框状态栏的图标按钮
+  'quota.quick.cache': { zh: '\u7f13\u5b58 {p0}%', en: 'Cache {p0}%' },
+  'quota.quick.fastestFirst': { zh: '最快{p0}', en: 'Fastest {p0}' },
+  'quota.quick.elapsed': { zh: '\u603b\u8017\u65f6 {p0}', en: '{p0} total' },
   'session.usage.menu': { zh: '用量统计', en: 'Usage' },
   'session.usage.title': { zh: '本次对话用量', en: 'Usage in this conversation' },
   'session.usage.totalTokens': { zh: '总计 {tokens} tokens', en: '{tokens} tokens in total' },
@@ -110,6 +125,11 @@ export const sessionMessages = {
   'session.usage.onlyThis': { zh: '只看这个对话', en: 'Show only this conversation' },
   'session.usage.copied': { zh: '已复制', en: 'Copied' },
   'session.usage.loading': { zh: '正在读取…', en: 'Loading…' },
+  'session.usage.live': { zh: '本轮实时用量（已上报）', en: 'Live turn usage (reported so far)' },
+  'session.usage.liveSummary': { zh: '实时 {count}', en: 'Live {count}' },
+  'session.usage.liveWaitingShort': { zh: '等待上报', en: 'Awaiting usage' },
+  'session.usage.waitingForReport': { zh: '本轮进行中，等待 Codex 上报用量。', en: 'Turn in progress. Waiting for Codex usage.' },
+  'session.usage.settled': { zh: '已结算用量', en: 'Settled usage' },
   'session.usage.empty': {
     zh: '还没有完成的回复，暂时没有用量',
     en: 'No finished replies yet, so there is no usage to show',

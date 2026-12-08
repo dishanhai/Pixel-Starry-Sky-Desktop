@@ -1,4 +1,5 @@
 const { readFileSync } = require('node:fs')
+const dispatchMatcher = new RegExp(require('./hooks.json').hooks.PreToolUse[0].matcher)
 
 const block = reason => ({
   hookSpecificOutput: {
@@ -12,7 +13,7 @@ const tell = reason => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', add
 async function beforeDispatch(event, env, request = fetch) {
   const mode = env.PIXELSKY_AGNES_MODE
   if (mode !== 'force' && mode !== 'suggest') return {}
-  if (event.hook_event_name !== 'PreToolUse' || !/^(collaboration[.:]?)?(spawn_agent|Agent)$/.test(event.tool_name))
+  if (event.hook_event_name !== 'PreToolUse' || !dispatchMatcher.test(event.tool_name))
     return {}
   const fallback = mode === 'force' ? block : tell
   const input = event.tool_input
@@ -45,7 +46,12 @@ async function beforeDispatch(event, env, request = fetch) {
       redirect: 'error',
       signal: AbortSignal.timeout(15_000),
       headers: { authorization: env.PIXELSKY_AGNES_AUTH, 'content-type': 'application/json' },
-      body: JSON.stringify({ threadId: event.session_id, turnId: event.turn_id, task: task.slice(0, 4000) }),
+      body: JSON.stringify({
+        threadId: event.session_id,
+        turnId: event.turn_id,
+        task: task.slice(0, 4000),
+        ...(mode === 'suggest' && typeof event.tool_use_id === 'string' ? { toolUseId: event.tool_use_id } : {}),
+      }),
     })
     if (!response.ok) return fallback('Agnes: the local evaluator is unavailable.')
     const result = await response.json()
@@ -72,15 +78,50 @@ async function beforeDispatch(event, env, request = fetch) {
   }
 }
 
+async function afterDispatch(event, env, request = fetch) {
+  if (
+    event.hook_event_name !== 'PostToolUse' ||
+    !dispatchMatcher.test(event.tool_name) ||
+    !['force', 'suggest'].includes(env.PIXELSKY_AGNES_MODE) ||
+    !event.tool_use_id ||
+    !/^http:\/\/127\.0\.0\.1:\d+\/agnes$/.test(env.PIXELSKY_AGNES_URL ?? '') ||
+    !env.PIXELSKY_AGNES_AUTH
+  ) return {}
+  try {
+    const response = await request(env.PIXELSKY_AGNES_URL + '/receipt', {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(1_000),
+      headers: { authorization: env.PIXELSKY_AGNES_AUTH, 'content-type': 'application/json' },
+      body: JSON.stringify({ threadId: event.session_id, turnId: event.turn_id, toolUseId: event.tool_use_id }),
+    })
+    if (!response.ok) return {}
+    const { receipt } = await response.json()
+    if (!receipt?.model) return {}
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PostToolUse',
+        additionalContext: 'Agnes dispatch receipt (actual child startup, not a recommendation): ' + JSON.stringify(receipt),
+      },
+    }
+  } catch {
+    return {}
+  }
+}
+
 async function main() {
   let output
   try {
-    output = await beforeDispatch(JSON.parse(readFileSync(0, 'utf8')), process.env)
+    const event = JSON.parse(readFileSync(0, 'utf8'))
+    output = event.hook_event_name === 'PostToolUse'
+      ? await afterDispatch(event, process.env)
+      : await beforeDispatch(event, process.env)
   } catch {
-    output = process.env.PIXELSKY_AGNES_MODE === 'force' ? block('Agnes could not read the dispatch.') : {}
+    output = process.argv[1] !== 'receipt' && process.env.PIXELSKY_AGNES_MODE === 'force'
+      ? block('Agnes could not read the dispatch.') : {}
   }
   process.stdout.write(JSON.stringify(output) + '\n')
 }
 
 if (require.main === module) void main()
-module.exports = { beforeDispatch, main }
+module.exports = { beforeDispatch, afterDispatch, main }

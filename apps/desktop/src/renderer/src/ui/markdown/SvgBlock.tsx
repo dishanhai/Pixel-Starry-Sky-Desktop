@@ -9,6 +9,7 @@ import { cn } from '@/ui/cn'
 import { ImageViewer } from '@/ui/ImageViewer'
 import { DiagramTools, StreamingContext } from './MermaidBlock'
 import { svgDataUrl } from './mermaid'
+import { MAX_SVG_SOURCE } from '../../../../shared/types/response-images'
 import { prepareSvg, SVG_BACKDROP, svgParseError, type SvgBackdrop } from './svg'
 
 const BACKDROPS: SvgBackdrop[] = ['check', 'white', 'black']
@@ -45,6 +46,8 @@ export const SvgBlock = memo(function SvgBlock({ code }: { code: string }) {
   const [broken, setBroken] = useState<string | null>(null)
   const prepared = useMemo(() => {
     if (streaming) return null
+    if (code.length > MAX_SVG_SOURCE || /<!DOCTYPE|<!ENTITY/i.test(code))
+      return { error: { line: null, reason: tr('svg.cannotDraw') } }
     const svg = prepareSvg(code)
     if (!svg) return { error: { line: null, reason: tr('svg.notSvg') } }
     const error = svgParseError(svg)

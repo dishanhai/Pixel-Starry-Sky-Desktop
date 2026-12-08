@@ -22,6 +22,7 @@ import {
   mcpActions,
   modelUsage,
   parseOverviewPrefs,
+  orderedOverview,
   prHeadline,
   quotaPace,
   quotaRows,
@@ -37,13 +38,31 @@ describe('parseOverviewPrefs', () => {
   })
   it('字段缺失或类型不对：这一项用默认；数组里只留字符串', () => {
     expect(parseOverviewPrefs({ hidden: ['pr', 1, null], collapsed: 'x' })).toEqual({
+      aoskDefaultsApplied: true,
       collapsed: DEFAULT_OVERVIEW_PREFS.collapsed,
       hidden: ['pr'],
     })
   })
   it('空数组是用户全展开了，不当成没存', () => {
-    expect(parseOverviewPrefs({ collapsed: [], hidden: [] })).toEqual({ collapsed: [], hidden: [] })
+    expect(parseOverviewPrefs({ collapsed: [], hidden: [], aoskDefaultsApplied: true })).toEqual({ collapsed: [], hidden: [], aoskDefaultsApplied: true })
+    expect(parseOverviewPrefs({ collapsed: [], hidden: [] }).collapsed).toEqual(['aosk', 'supervisor'])
   })
+})
+
+it('keeps required alerts above pinned and reordered modules, removes obsolete IDs', () => {
+  const modules = [{ id: 'env' }, { id: 'attention', required: true }, { id: 'agent' }, { id: 'timeline' }]
+  const prefs = parseOverviewPrefs({ order: ['timeline', 'env', 'env', 'gone'], pinned: ['agent', 'gone'] })
+  expect(orderedOverview(modules, prefs).map(module => module.id)).toEqual(['attention', 'agent', 'timeline', 'env'])
+})
+
+it('minimal layout retains approval alerts and module pins without changing the saved order', () => {
+  const modules = [{ id: 'env' }, { id: 'attention', required: true }, { id: 'routing' }, { id: 'outputs' }]
+  const order = ['outputs', 'env', 'routing']
+  const preferences = parseOverviewPrefs({ layout: 'minimal', density: 'compact', pinned: ['env'], order })
+  expect(orderedOverview(modules, preferences).map(module => module.id)).toEqual(['attention', 'env', 'routing'])
+  expect(preferences.order).toEqual(order)
+  expect(preferences.density).toBe('compact')
+  expect(parseOverviewPrefs({ layout: '__proto__', density: 'anything' })).toEqual(DEFAULT_OVERVIEW_PREFS)
 })
 
 describe('dockTarget', () => {
@@ -205,6 +224,20 @@ describe('quotaRows', () => {
 })
 
 describe('sessionUsage', () => {
+  it('weights native Codex scopes after replay without counting duplicate turn stats', () => {
+    const first = stats('same', { a: m() }, 1000, {
+      codexCache: { main: { input: 100, read: 98 }, agents: { input: 100, read: 0 } },
+    })
+    const second = stats('other', { a: m() }, 1000, {
+      codexCache: { main: { input: 900, read: 810 } },
+    })
+    const replay = sessionUsage([first, second, first])!
+    expect(replay.usage.durationMs).toBe(2000)
+    expect(replay.usage.codexCache).toEqual({ main: { input: 1000, read: 908 }, agents: { input: 100, read: 0 } })
+    const unknown = stats('unknown', { a: m() }, 1000, { codexCache: { main: { input: 25, read: null } } })
+    expect(sessionUsage([first, second, unknown])!.usage.codexCache?.main).toEqual({ input: 1025, read: null })
+  })
+
   const user = (id: string, extra: object = {}): Item => ({ kind: 'user', id, ...extra }) as unknown as Item
   const m = (over: Partial<ModelTurnUsage> = {}): ModelTurnUsage => ({
     input: 1,

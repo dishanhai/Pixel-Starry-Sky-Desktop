@@ -15,6 +15,7 @@ const TARGETS: Record<EngineId, string> = {
   pixel: 'https://api.anthropic.com',
   omp: 'https://api.anthropic.com',
   antigravity: 'https://generativelanguage.googleapis.com',
+  opencode: 'https://opencode.ai',
 }
 const FILE = 'system-proxy.json'
 const REFRESH_MS = 60_000

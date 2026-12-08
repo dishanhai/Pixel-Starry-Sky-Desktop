@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { UsageGroupRow } from '@pixelsky/protocol'
-import { defaultFeeId, monthValue, windowEstimate } from './estimate'
+import { defaultFeeId, forecastWindowMoney, monthValue, windowEstimate } from './estimate'
 import type { QuotaHistory } from './observations'
 import type { QuotaEntry } from './quotaModel'
 
@@ -48,6 +48,21 @@ describe('windowEstimate', () => {
     expect(e.projected).toBeCloseTo(61)
     expect(e.emptyAt).toBeNull()
     expect(e.budget).toEqual({ percent: 13.75, unit: 'day' })
+  })
+
+  it('does not let one recent quota jump dominate all the earlier samples', () => {
+    const week = entry(60, 72, { durationMins: 10_080, resetsAt: now + 96 * HOUR })
+    const points = [42, 36, 30, 24, 18, 12, 6].map((hours, i) => ({ time: now - hours * HOUR, used: 20 + i }))
+    const e = windowEstimate(week, now, now, {
+      plan: 'pro',
+      resetsAt: week.resetsAt!,
+      durationMins: 10_080,
+      discontinuity: false,
+      points,
+    })!
+    expect(e.basis).toBe('recent')
+    expect(e.projected).toBeCloseTo(76)
+    expect(e.emptyAt).toBeNull()
   })
 
   it('reports count and time coverage used by the recent forecast', () => {
@@ -110,6 +125,27 @@ describe('windowEstimate', () => {
       emptyAt: null,
       collection: { state: 'elapsed' },
     })
+  })
+})
+
+describe('forecastWindowMoney', () => {
+  it('projects only this window’s local subtotal to its own exhaustion or reset', () => {
+    const e = windowEstimate(entry(50, 2), now, now)!
+    const data = { usd: 10, priced: 3, unpriced: 0 }
+    expect(forecastWindowMoney(data, now - 2 * HOUR, now, now + 3 * HOUR, e)).toEqual({
+      observedUsd: 10,
+      projectedUsd: 20,
+      partial: false,
+    })
+    expect(forecastWindowMoney(data, now - 2 * HOUR, now, now + 3 * HOUR, { ...e, emptyAt: null })?.projectedUsd).toBe(
+      25,
+    )
+    expect(forecastWindowMoney({ ...data, unpriced: 1 }, now - 2 * HOUR, now, now + 3 * HOUR, e)).toEqual({
+      observedUsd: 10,
+      projectedUsd: null,
+      partial: true,
+    })
+    expect(forecastWindowMoney({ ...data, priced: 1 }, now - 2 * HOUR, now, now + 3 * HOUR, e)?.projectedUsd).toBeNull()
   })
 })
 

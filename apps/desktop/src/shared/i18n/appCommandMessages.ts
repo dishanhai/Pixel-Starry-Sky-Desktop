@@ -1,5 +1,18 @@
 // 「/」菜单里像素星空自己处理的 Codex 命令（docs/ui/codex-flow-slash-feedback.md B）：分组名、每条的说明、执行不了时的提示
 export const appCommandMessages = {
+  'appCommand.menuLabel': { zh: "命令建议", en: "Command suggestions" },
+  'appCommand.group.native': { zh: "引擎原生命令", en: "Native engine commands" },
+  'appCommand.group.configured': { zh: "扩展命令", en: "Extension commands" },
+  'appCommand.group.prompt': { zh: "提示词", en: "Prompts" },
+  'appCommand.group.skill': { zh: "技能", en: "Skills" },
+  'appCommand.rename': { zh: "重命名当前对话", en: "Rename this conversation" },
+  'appCommand.pin': { zh: "将对话置顶到侧栏", en: "Pin this conversation" },
+  'appCommand.unpin': { zh: "取消置顶当前对话", en: "Unpin this conversation" },
+  'appCommand.voice': { zh: "开始或停止语音输入", en: "Start or stop voice input" },
+  'appCommand.read': { zh: "朗读或停止朗读上一条回复", en: "Read the latest reply aloud, or stop reading" },
+  'appCommand.readUnavailable': { zh: "没有可用的本地朗读语音", en: "No local speech voice is available" },
+  'appCommand.study': { zh: "将学习提示词填入草稿", en: "Draft a study prompt" },
+  'appCommand.studyDraft': { zh: "请教我这个主题：先问我已经知道多少，然后分步解释，用例子和小问题检查我是否理解。主题：", en: "Help me learn this topic. First ask what I already know; then explain it step by step with examples and short checks for understanding. Topic: " },
   'appCommand.group.chat': { zh: '对话', en: 'Conversation' },
   'appCommand.group.mode': { zh: '模型与模式', en: 'Model and mode' },
   'appCommand.group.view': { zh: '查看', en: 'View' },
@@ -20,7 +33,7 @@ export const appCommandMessages = {
   },
   'appCommand.planOff': { zh: '退出计划模式', en: 'Leave plan mode' },
   'appCommand.status': { zh: '上下文用量和额度（打开右栏概况）', en: 'Context usage and quota (opens Overview)' },
-  'appCommand.mcp': { zh: 'MCP 服务器状态（打开右栏概况）', en: 'MCP server status (opens Overview)' },
+  'appCommand.mcp': { zh: 'MCP 服务器状态（打开连接器）', en: 'MCP server status (opens Connectors)' },
   'appCommand.feedback': { zh: '给像素星空提反馈', en: 'Send feedback about Pixel Starry Sky' },
   'appCommand.fastUnavailable': { zh: '现在开不了 Fast', en: 'Fast isn’t available right now' },
 } as const

@@ -136,9 +136,10 @@ describe('native Dot client', () => {
     const { client, request } = setup({
       '/backend-api/messaging/rooms/room/files': { id: 'uploaded' },
       '/backend-api/messaging/rooms/room/messages': {
-        ...message('sent'),
+        ...message('sent', 'read this'),
         account_user_id: 'human',
         request_id: 'request',
+        content: { text: 'read this', attachments: [{ type: 'file', file_id: 'uploaded' }] },
       },
     })
     const dot = await client.discover()
@@ -151,6 +152,45 @@ describe('native Dot client', () => {
     expect(JSON.parse(String(request.mock.calls.at(-1)![1]!.body)).content.attachments).toEqual([
       { type: 'file', file_id: 'uploaded' },
     ])
+  })
+
+  it('confirms all three screenshots from the room when the POST only echoes two and never silently resends', async () => {
+    const path = '/backend-api/messaging/rooms/room/messages'
+    const fileIds = ['first', 'second', 'third']
+    const attachments = fileIds.map(file_id => ({ type: 'file', file_id }))
+    const sent = {
+      ...message('sent', '三个截图'),
+      account_user_id: 'human',
+      request_id: 'three',
+      content: { text: '三个截图', attachments: attachments.slice(0, 2) },
+    }
+    const { client, request, routes } = setup({
+      [path]: sent,
+      [path + '?limit=32']: { items: [{ ...sent, content: { text: '三个截图', attachments } }] },
+    })
+    const dot = await client.discover()
+    await expect(client.send(dot, '三个截图', 'three', undefined, fileIds)).resolves.toMatchObject({
+      content: { attachments },
+    })
+    const posts = () => request.mock.calls.filter(([, init]) => init?.method === 'POST')
+    expect(posts()).toHaveLength(1)
+    expect(JSON.parse(String(posts()[0]![1]!.body)).content.attachments).toEqual(attachments)
+    routes[path + '?limit=32'] = { items: [sent] }
+    await expect(client.send(dot, '三个截图', 'three', undefined, fileIds)).rejects.toThrow('not all attachments were confirmed')
+    expect(posts()).toHaveLength(2)
+  })
+
+  it('identifies an opaque room attachment without downloading bytes or exposing its signed URL', async () => {
+    const { client, request } = setup({
+      '/backend-api/messaging/rooms/room/files/file': {
+        id: 'file', file_name: 'sent.jpg', mime_type: 'image/jpeg',
+        download_url: 'https://storage.oaiusercontent.com/current',
+      },
+    })
+    const dot = await client.discover()
+    const before = request.mock.calls.length
+    await expect(client.fileInfo(dot, 'file')).resolves.toEqual({ name: 'sent.jpg', mime: 'image/jpeg' })
+    expect(request.mock.calls.length).toBe(before + 1)
   })
 
   it('refreshes a file URL through its verified room and never sends OAuth to storage', async () => {
@@ -427,6 +467,24 @@ describe('native Dot client', () => {
     })
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer private-token')
     expect(new Headers(init?.headers).get('ChatGPT-Account-Id')).toBe('account')
+  })
+
+  it('preserves a long Unicode message verbatim and checks history if the server echoes only a preview', async () => {
+    const path = '/backend-api/messaging/rooms/room/messages'
+    const full = '开头\n' + '长消息🧪\n'.repeat(3_000) + '末尾标记'
+    const posted = { ...message('sent', full.slice(0, 2048)), account_user_id: 'human', request_id: 'long-1' }
+    const { client, request, routes } = setup({
+      [path]: posted,
+      [path + '?limit=32']: { items: [{ ...posted, content: { text: full } }] },
+    })
+    const dot = await client.discover()
+    await expect(client.send(dot, full, 'long-1')).resolves.toMatchObject({ content: { text: full } })
+    const posts = request.mock.calls.filter(([, init]) => init?.method === 'POST')
+    expect(posts).toHaveLength(1)
+    expect(JSON.parse(String(posts[0]![1]!.body)).content.text).toBe(full)
+    routes[path + '?limit=32'] = { items: [posted, { ...posted, id: 'wrong', content: { text: full } }] }
+    await expect(client.send(dot, full, 'long-1')).rejects.toThrow('full message text was not confirmed')
+    expect(request.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(2)
   })
 
   it.each([

@@ -115,6 +115,9 @@ describe('shared argument checks', () => {
       resetCreditAuto: null,
     })
     expect(engineConfigPatch({ subagentModel: 1, inputPrediction: true, resetCreditAuto: 'on' })).toEqual({})
+    expect(engineConfigPatch({ codexSharedHost: true })).toEqual({ codexSharedHost: true })
+    expect(engineConfigPatch({ codexSharedHost: false })).toEqual({ codexSharedHost: false })
+    expect(engineConfigPatch({ codexSharedHost: 'true' })).toEqual({})
     expect(engineConfigPatch({ rememberChoices: 'yes', contextWindows: [1] })).toEqual({})
     expect(engineConfigPatch({ args: ['--x', 1] })).toEqual({})
     expect(engineConfigPatch({ args: '--debug' })).toEqual({})

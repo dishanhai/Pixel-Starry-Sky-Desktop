@@ -44,7 +44,8 @@ import type { ProjectFolder } from '@pixelsky/protocol'
 import { demo } from '@/data/demo'
 import { requestFileHistory } from '@/features/panel/git/fileHistory'
 import { sendPathToChat } from './sendPath'
-import { isRemoteRef } from './reveal'
+import { isRemoteRef, revealPath } from './reveal'
+import { clipboardWrite } from '@/features/session/contextMenu/clipboard'
 import { formatBytes } from '@/features/panel/artifacts/artifactsModel'
 import {
   cutPasteKeys,
@@ -1573,11 +1574,26 @@ function FileRow({
             ops.startDrag(source)
           }}
           onDragEnd={ops.endDrag}
-          onKeyDown={e => cutPasteKeys(e.nativeEvent, ops, source, dropOver)}
+          onKeyDown={e => {
+            if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) {
+              cutPasteKeys(e.nativeEvent, ops, source, dropOver)
+              return
+            }
+            e.preventDefault()
+            e.stopPropagation()
+            const trigger = e.currentTarget.querySelector('button')
+            if (!trigger) return
+            const rect = trigger.getBoundingClientRect()
+            setMenu({ x: rect.left, y: rect.bottom, trigger })
+          }}
           {...rowDrop}
           onContextMenu={e => {
             e.preventDefault()
-            setMenu({ x: e.clientX, y: e.clientY, trigger: e.currentTarget.querySelector('button')! })
+            e.stopPropagation()
+            const trigger = e.currentTarget.querySelector('button')
+            if (!trigger) return
+            trigger.focus({ preventScroll: true })
+            setMenu({ x: e.clientX, y: e.clientY, trigger })
           }}
           className={cn(
             'group/file flex min-w-0 items-center rounded-md pr-2 hover:bg-hover',
@@ -1738,6 +1754,17 @@ function FileRow({
               run: () => {
                 if (!isDemo) void window.pixelsky!.files.copyPath(refTarget, entry.path).catch(e => setError(e.message))
               },
+            },
+            {
+              label: tr('coding.editor.copyRelPath'),
+              icon: Copy,
+              run: () => void clipboardWrite(entry.path).catch(e => setError(e.message)),
+            },
+            {
+              label: tr('coding.editor.revealOnDisk'),
+              icon: FolderInput,
+              disabled: isDemo || isRemoteRef(refTarget),
+              run: () => void revealPath(refTarget, entry.path, setError),
             },
             {
               label: tr('panes.PaneView.openWithExternalEditor'),

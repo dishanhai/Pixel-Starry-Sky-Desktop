@@ -152,11 +152,24 @@ export function PromptOptimizeNote({ po }: { po: PromptOptimizer }) {
   )
   if (note.kind === 'done')
     return (
-      <p className="flex min-w-0 items-center gap-1 px-4 pb-1.5 text-meta text-fg-muted">
+      <div className="flex min-w-0 flex-wrap items-center gap-1 px-4 pb-1.5 text-meta text-fg-muted">
         <Sparkles size={12} strokeWidth={1.5} className="shrink-0 text-accent-fg" />
         <span className="min-w-0 truncate">{tr('promptOptimize.done')}</span>
         {action(tr('promptOptimize.undo'), po.undo, tr('promptOptimize.undoHint'))}
-      </p>
+        <details className="min-w-0 open:basis-full">
+          <summary className="cursor-pointer text-accent-fg">{tr('aosk.preview')}</summary>
+          <div className="mt-1 grid max-h-44 overflow-auto gap-2 rounded-md bg-surface p-2 sm:grid-cols-2">
+            <section>
+              <strong>{tr('aosk.original')}</strong>
+              <p className="whitespace-pre-wrap break-words">{note.previous}</p>
+            </section>
+            <section>
+              <strong>{tr('aosk.revised')}</strong>
+              <p className="whitespace-pre-wrap break-words">{note.written}</p>
+            </section>
+          </div>
+        </details>
+      </div>
     )
   return (
     <p role="alert" className="flex min-w-0 flex-wrap items-center gap-x-1 px-4 pb-1.5 text-meta text-danger">

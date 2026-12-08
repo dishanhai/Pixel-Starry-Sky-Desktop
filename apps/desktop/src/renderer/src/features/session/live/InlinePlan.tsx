@@ -72,7 +72,12 @@ export function PlanStepsCard({ steps, className }: { steps: readonly TodoStep[]
     >
       <ol className="flex flex-col gap-1.5">
         {steps.map((step, i) => (
-          <li key={i} data-step-status={step.status} className="flex items-center gap-2.5 text-list leading-[20px]">
+          <li
+            key={step.taskKey ?? i}
+            data-step-status={step.status}
+            data-todo-child={step.taskKey?.includes('.') || undefined}
+            className="flex items-center gap-2.5 text-list leading-[20px] data-[todo-child=true]:ml-5"
+          >
             <PlanStepIcon status={step.status} />
             <span
               className={cn(
@@ -139,7 +144,12 @@ export function InlinePlan({ plan, working }: { plan: Plan; working: boolean }) 
       </div>
       <ol className="flex flex-col">
         {plan.steps.map((step, i) => (
-          <li key={i} data-step-status={step.status} className="flex min-h-6 items-center gap-2.5 text-list">
+          <li
+            key={step.taskKey ?? i}
+            data-step-status={step.status}
+            data-todo-child={step.taskKey?.includes('.') || undefined}
+            className="flex min-h-6 items-center gap-2.5 text-list data-[todo-child=true]:ml-5"
+          >
             {step.status === 'in_progress' && working ? (
               // 11px 的转圈占 7px 的位置：左右各让出 2px，后面的文字不挪
               <Spinner size={11} className="-mx-0.5 text-active!" />

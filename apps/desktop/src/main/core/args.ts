@@ -28,7 +28,7 @@ export function int(v: unknown, fallback: number, max: number): number {
 }
 
 export function engineId(v: unknown): EngineId {
-  if (v !== 'claude' && v !== 'codex' && v !== 'pixel' && v !== 'antigravity' && v !== 'omp')
+  if (v !== 'claude' && v !== 'codex' && v !== 'pixel' && v !== 'antigravity' && v !== 'omp' && v !== 'opencode')
     throw new Error('未知引擎')
   return v
 }
@@ -166,6 +166,7 @@ export function engineConfigPatch(patch: unknown): EngineConfigPatch {
   if (p.subagentEffort === null || typeof p.subagentEffort === 'string')
     out.subagentEffort = p.subagentEffort as EngineConfigPatch['subagentEffort']
   if (typeof p.subagentOff === 'boolean') out.subagentOff = p.subagentOff
+  if (typeof p.codexSharedHost === 'boolean') out.codexSharedHost = p.codexSharedHost
   if (typeof p.inputPrediction === 'string')
     out.inputPrediction = p.inputPrediction as EngineConfigPatch['inputPrediction']
   if (p.resetCreditAuto === null || (p.resetCreditAuto && typeof p.resetCreditAuto === 'object'))

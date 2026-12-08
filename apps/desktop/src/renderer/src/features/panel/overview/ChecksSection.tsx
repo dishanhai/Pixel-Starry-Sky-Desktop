@@ -24,7 +24,8 @@ export function ChecksSection({ sessionId, active }: SectionProps) {
   const reviewText = open ? tr('aiReview.checksGroup', { open }) : null
   if (!run)
     return (
-      <Section id="checks" icon={ListChecks} title={tr('checks.title')} summary={reviewText ?? ''}>
+      <Section id="checks" icon={ListChecks} title={tr('overview.workChecks')} summary={reviewText ?? ''}>
+        <p className="mb-1 text-meta text-fg-muted">{tr('overview.workCheckNoEvidence')}</p>
         <p data-overview-ai-review className="text-meta text-fg-muted">
           {reviewText}
         </p>
@@ -32,14 +33,20 @@ export function ChecksSection({ sessionId, active }: SectionProps) {
     )
   const headline = checkHeadline(run)
   const sent = headline.bad && dismissed.has(checkAttentionKey(run.id))
+  const pass = run.items.filter(item => item.status === 'pass').length
+  const fail = run.items.filter(item => ['fail', 'timeout', 'error'].includes(item.status)).length
+  const totals = tr('overview.workCheckTotals', { pass, fail, other: run.items.length - pass - fail })
   return (
     <Section
       id="checks"
       icon={ListChecks}
-      title={tr('checks.title')}
-      summary={sent ? tr('overview.checksFixSent') : headline.text}
+      title={tr('overview.workChecks')}
+      summary={sent ? tr('overview.checksFixSent') : run.status === 'running' ? headline.text : totals}
       tone={headline.bad && !sent ? 'bad' : undefined}
     >
+      <p className="mb-1 text-meta text-fg-muted">
+        {new Date(run.at).toLocaleString()} · {totals}
+      </p>
       <CheckSummary
         embedded
         run={run}

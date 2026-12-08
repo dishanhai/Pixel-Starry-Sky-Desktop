@@ -370,9 +370,28 @@ export const subagentRouteMessages = {
     zh: 'Codex 里的 Agnes 组件登记指向 {p0}，不是像素星空自带的。',
     en: 'The Agnes component registered in Codex points to {p0}, not the one bundled with Pixel Starry Sky.',
   },
-  'agnesStatus.hooks': {
-    zh: 'Agnes 的钩子还没被信任：在 Codex 里运行 /hooks，把「pixelsky-agnes-dispatch」标为信任后重新打开会话。',
-    en: 'The Agnes hook is not trusted yet: run /hooks in Codex, trust "pixelsky-agnes-dispatch", then reopen the session.',
+  'agnesStatus.hookChip': { zh: 'Agnes Hook 异常', en: 'Agnes hook issue' },
+  'agnesStatus.dispatchHook': { zh: 'Agnes 派遣 Hook', en: 'Agnes dispatch hook' },
+  'agnesStatus.receiptHook': { zh: 'Agnes 回执 Hook', en: 'Agnes receipt hook' },
+  'agnesStatus.hookState.modified': {
+    zh: '{hook} 已变更，需要重新批准。请在 Codex 中运行 /hooks 检查后重新打开会话。',
+    en: '{hook} changed and needs approval again. Review it in Codex with /hooks, then reopen the session.',
+  },
+  'agnesStatus.hookState.untrusted': {
+    zh: '{hook} 尚未批准。请在 Codex 中运行 /hooks 检查后重新打开会话。',
+    en: '{hook} is not approved. Review it in Codex with /hooks, then reopen the session.',
+  },
+  'agnesStatus.hookState.disabled': {
+    zh: '{hook} 已停用。请在 Codex 中运行 /hooks 检查后重新打开会话。',
+    en: '{hook} is disabled. Check it in Codex with /hooks, then reopen the session.',
+  },
+  'agnesStatus.hookState.missing': {
+    zh: '{hook} 未加载。请检查 Codex 中的 Agnes 组件后重新打开会话。',
+    en: '{hook} was not loaded. Check the Agnes component in Codex, then reopen the session.',
+  },
+  'agnesStatus.hookState.unavailable': {
+    zh: '{hook} 状态暂时无法核验。请重试或重新打开会话。',
+    en: '{hook} status could not be verified. Retry or reopen the session.',
   },
   'agnesStatus.settings': {
     zh: '设置改过了，重新打开这个会话后生效。',
@@ -384,8 +403,8 @@ export const subagentRouteMessages = {
   },
   'agnesStatus.setup': { zh: '内置组件没有启动：{p0}', en: 'The bundled component did not start: {p0}' },
   'agnesStatus.lastIssue': {
-    zh: '最近一次没用上：{p0}Codex 照常干活，只是没有模型建议。',
-    en: 'Last time it was inactive: {p0} Codex kept working, just without model advice.',
+    zh: '最近一次检查：{p0}',
+    en: 'Last check: {p0}',
   },
   'agnesStatus.lastOk': { zh: '最近一次正常', en: 'Working last time' },
   'agnesStatus.when': { zh: '{p0} · {p1}', en: '{p0} · {p1}' },

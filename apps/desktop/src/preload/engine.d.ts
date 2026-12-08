@@ -5,6 +5,7 @@ import type {
   AccountPatch,
   ApprovalDecision,
   CloudModelReference,
+  ModelIqSnapshot,
   EngineAccountQuota,
   EngineAccounts,
   EngineCatalog,
@@ -57,6 +58,12 @@ export interface EngineBridge {
   modelMetadata(): Promise<ModelMetadataSettings>
   setModelDetail(patch: ModelDetailPatch): Promise<ModelMetadataSettings>
   setCloudModelCatalog(enabled: boolean): Promise<ModelMetadataSettings>
+  modelUsageMonth?(): Promise<UsageSummary['groups']['model']>
+  localWindowValues?(
+    engine: string,
+    ranges: { from: number; to: number }[],
+  ): Promise<import('@pixelsky/protocol').LocalWindowValue[]>
+  modelIq?(force?: boolean): Promise<ModelIqSnapshot>
   modelDisplayReferences(ids: readonly string[], force?: boolean): Promise<Record<string, CloudModelReference>>
   /** 检查更新（Claude Code：claude update），结束后重新检测 */
   updateEngine(engine: EngineId): Promise<EngineUpdateResult>

@@ -359,7 +359,7 @@ describe('卡片布局', () => {
       name: 'Codex 额度点数',
       value: '2,480',
       unit: '剩余',
-      note: '没有 5 小时 / 每周上限，点数用完前都能用',
+      note: '达到套餐使用上限后，可用点数可继续用于 Work 和 Codex。',
     })
     expect(l.rows).toEqual([])
   })

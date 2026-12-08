@@ -10,6 +10,7 @@ import { editorCount } from '@/features/editor/code/CodeEditor'
 import { isLightweight } from '@/features/recovery/lightweight'
 import { pageElements } from './longTasks'
 
+import { publishWorkspaceSample } from './workspaceSample'
 import { DEFAULT_INTERVAL_MS, nextInterval } from './samplerInterval'
 
 type HeapInfo = { usedJSHeapSize: number; totalJSHeapSize: number; jsHeapSizeLimit: number }
@@ -63,6 +64,7 @@ export function installMemorySampler(): () => void {
         .sample(sample)
         .then(reply => {
           interval = nextInterval(reply)
+          if (!stopped && reply?.workspace) publishWorkspaceSample(reply.workspace)
           // 切走的对话保留几个跟着内存走；轻量模式固定 0（lightweight.ts）
           if (typeof reply?.freeMb === 'number' && !isLightweight())
             setKeepAliveLimit(keepAliveFor(reply.freeMb, sample.heapUsedMb))

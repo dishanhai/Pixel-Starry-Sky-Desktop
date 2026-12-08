@@ -41,6 +41,7 @@ import { codingDictionaries } from '../../../shared/i18n/codingMessages'
 import { attachmentMessages } from '../../../shared/i18n/attachmentMessages'
 import { boardMessages } from '../../../shared/i18n/boardMessages'
 import { aiMessages } from '../../../shared/i18n/aiMessages'
+import { aoskMessages } from '../../../shared/i18n/aoskMessages'
 import { contextMessages } from '../../../shared/i18n/contextMessages'
 import { costMessages } from '../../../shared/i18n/costMessages'
 import { longConversationMessages } from '../../../shared/i18n/longConversationMessages'
@@ -149,6 +150,7 @@ const dictionaries: Record<string, Record<string, unknown>> = {
   attachmentMessages,
   boardMessages,
   aiMessages,
+  aoskMessages,
   contextMessages,
   costMessages,
   longConversationMessages,

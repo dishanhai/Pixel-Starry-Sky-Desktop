@@ -300,6 +300,17 @@ describe('菜单（§2.3）', () => {
     const menu = buildChannelMenu(input({ engines: engines({ pixel: 'missing' }) }))
     expect(menu[4].rows.map(r => r.disabled)).toEqual([null, null, 'no-executor'])
   })
+  it('uses the local OpenCode engine only, and stays hidden on old hosts', () => {
+    expect(buildChannelMenu(input()).some(g => g.channel === 'opencode')).toBe(false)
+    const menu = buildChannelMenu(input({
+      engines: [...engines({}), { id: 'opencode', status: 'ready', message: null }],
+      opencodeModels: [{ value: 'provider/model' }],
+    }))
+    expect(menu.find(g => g.channel === 'opencode')).toMatchObject({
+      state: { kind: 'ready' },
+      rows: [{ target: { model: 'provider/model' }, candidates: ['opencode'], pick: { engine: 'opencode' } }],
+    })
+  })
 })
 
 describe('本机存储', () => {

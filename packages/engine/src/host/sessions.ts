@@ -236,7 +236,7 @@ export class HostSessions {
     snapshot.queuePaused = saved.paused
     try {
       const runs = ctx.adapters[record.engine]?.loadRuns?.(record)
-      if (runs) snapshot.runs = runs
+      if (runs) snapshot.runs = ctx.store.restoreAgnesDispatches(record, runs)
     } catch {
       // 读不到以前的追踪数据不影响打开会话
     }

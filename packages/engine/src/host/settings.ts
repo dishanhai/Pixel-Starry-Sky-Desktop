@@ -256,6 +256,7 @@ export class HostSettings {
     subagentFollowAdvisor: boolean
     subagentAdvisor: SubagentAdvisor | null
     inputPrediction: InputPrediction
+    codexSharedHost: boolean
     autoReviewModel: string | null
   } {
     const o = this.file.options[engine] ?? {}
@@ -276,6 +277,7 @@ export class HostSettings {
       subagentOff: o.subagentOff === true,
       subagentFollowAdvisor: engine === 'codex' && o.subagentFollowAdvisor === true,
       subagentAdvisor: engine === 'codex' ? parseSubagentAdvisor(o.subagentAdvisor) : null,
+      codexSharedHost: engine === 'codex' && o.codexSharedHost === true,
       inputPrediction: o.inputPrediction === 'cheap' || o.inputPrediction === 'same' ? o.inputPrediction : 'off',
       autoReviewModel: typeof o.autoReviewModel === 'string' && o.autoReviewModel ? o.autoReviewModel : null,
     }
@@ -466,6 +468,11 @@ export class HostSettings {
         throw new Error('自动审核模型不对')
       if (m) options.autoReviewModel = m
       else delete options.autoReviewModel
+    }
+    if (patch.codexSharedHost !== undefined) {
+      if (engine !== 'codex' || typeof patch.codexSharedHost !== 'boolean') throw new Error('共享 Codex 主机设置不正确')
+      if (patch.codexSharedHost) options.codexSharedHost = true
+      else delete options.codexSharedHost
     }
     if (patch.inputPrediction !== undefined) {
       if (!INPUT_PREDICTIONS.includes(patch.inputPrediction)) throw new Error('「输入预测」的值不对')

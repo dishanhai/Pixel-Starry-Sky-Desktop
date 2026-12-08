@@ -1,7 +1,7 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { AgentRun, AgentRuns, EngineEvent } from '@pixelsky/protocol'
-import { object, string } from './process'
+import { array, object, string } from './process'
 import { CodexTranslator, interruptedAgent } from './translate'
 
 const DAY = 86_400_000
@@ -38,6 +38,44 @@ export function findCodexRollouts(codexHome: string, threadId: string): string[]
   return files.sort((a, b) => basename(a).localeCompare(basename(b)))
 }
 
+/** Codex 0.174 carries isolated dispatch input in the initial inter-agent message, not a userMessage event. */
+export function readCodexDispatchInput(codexHome: string, parentId: string, childId: string): string {
+  try {
+    const file = findCodexRollouts(codexHome, childId)[0]
+    if (!file) return ''
+    const fd = openSync(file, 'r')
+    const prefix = Buffer.alloc(1024 * 1024)
+    let text: string
+    try {
+      text = prefix.toString('utf8', 0, readSync(fd, prefix))
+    } finally {
+      closeSync(fd)
+    }
+    const lines = text.split('\n')
+    const meta = object(JSON.parse(lines[0]))
+    const payload = object(meta.payload)
+    const spawn = object(object(object(payload.source).subagent).thread_spawn)
+    const agentPath = string(spawn.agent_path)
+    if (meta.type !== 'session_meta' || payload.id !== childId || spawn.parent_thread_id !== parentId) return ''
+    for (const line of lines) {
+      if (!line.includes('"agent_message"')) continue
+      const event = object(JSON.parse(line))
+      const message = object(event.payload)
+      if (
+        event.type !== 'response_item' ||
+        message.type !== 'agent_message' ||
+        message.recipient !== agentPath ||
+        message.author !== agentPath.slice(0, agentPath.lastIndexOf('/'))
+      )
+        continue
+      return string(array(message.content).map(object).find(part => part.type === 'encrypted_content')?.encrypted_content)
+    }
+  } catch {
+    // The initial dispatch record can still be getting written.
+  }
+  return ''
+}
+
 /** 重新打开会话时从 rollout 还原子智能体追踪（rollout 里字段是 snake_case） */
 export function loadCodexRuns(codexHome: string, threadId: string): AgentRuns {
   const agents = new Map<string, AgentRun>()
@@ -65,6 +103,7 @@ export function loadCodexRuns(codexHome: string, threadId: string): AgentRuns {
         agentThreadId: agentId,
         agentPath: item.agent_path,
         model: item.model,
+        reasoningEffort: item.reasoning_effort,
       },
       true,
     )

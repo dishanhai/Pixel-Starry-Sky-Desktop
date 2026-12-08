@@ -164,6 +164,17 @@ describe('Agnes attribution', () => {
     model: actual,
   })
 
+  it('uses the reported effort per worker and preserves it through completion', () => {
+    const translator = new CodexTranslator(() => {})
+    translator.item({ ...spawn('first', 'gpt-6-luna'), reasoningEffort: 'medium' }, false)
+    translator.item({ ...spawn('second'), reasoningEffort: 'minimal' }, true)
+    translator.item({ ...spawn('unknown'), reasoningEffort: 'unexpected' }, true)
+    translator.item({ ...spawn('first'), kind: 'completed', model: null, reasoningEffort: null }, true)
+    expect(translator.agents.get('first')).toMatchObject({ model: 'gpt-6-luna', effort: 'medium', state: 'completed' })
+    expect(translator.agents.get('second')?.effort).toBe('minimal')
+    expect(translator.agents.get('unknown')?.effort).toBeUndefined()
+  })
+
   it('checks explicit tagged spawn requests on legacy Codex, not merely equal model names', () => {
     const translator = new CodexTranslator(() => {})
     translator.setAgnesAttribution({ marker, model })
@@ -202,6 +213,31 @@ describe('Agnes attribution', () => {
     expect(translator.agents.get('second')?.modelSource).toBe('agnes')
     expect(translator.agents.get('first')?.modelSource).toBe('agnes')
     expect(translator.agents.get('unrelated')?.modelSource).toBeUndefined()
+  })
+
+  it('marks only the dispatch that received a different suggestion', () => {
+    const translator = new CodexTranslator(() => {})
+    translator.registerAgnesSuggestion('spawn-rejected', 'gpt-6-luna')
+    translator.registerAgnesSuggestion('spawn-matched', model)
+    translator.item(spawn('rejected'), true)
+    translator.item(spawn('unrelated'), true)
+    translator.item(spawn('matched'), true)
+    translator.item({ ...spawn('rejected'), id: 'interacted', kind: 'interacted', model: null }, true)
+    expect(translator.agents.get('rejected')?.modelSource).toBe('agnes-unadopted')
+    expect(translator.agents.get('matched')?.modelSource).toBe('agnes-match')
+    expect(translator.agents.get('unrelated')?.modelSource).toBeUndefined()
+  })
+
+  it('receipts contain only the actual child start and match the native tool call id', () => {
+    const translator = new CodexTranslator(() => {})
+    translator.registerAgnesSuggestion('spawn-audit', model)
+    translator.item({ ...spawn('audit', 'gpt-6-luna'), reasoningEffort: 'medium', agentPath: '/root/audit' }, true)
+    expect(translator.dispatchReceipt('spawn-audit')).toEqual({
+      agent: 'audit', model: 'gpt-6-luna', effort: 'medium', source: 'suggestion-not-used',
+    })
+    expect(translator.dispatchReceipt('other-call')).toBeNull()
+    translator.item({ ...spawn('blocked'), status: 'failed' }, true)
+    expect(translator.dispatchReceipt('spawn-blocked')).toBeNull()
   })
 
   it('marks an exact reported model match without claiming the recommendation was adopted', () => {

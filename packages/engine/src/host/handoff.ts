@@ -204,7 +204,8 @@ export class HostHandoff {
     if (rt.snapshot.background) m.events.apply(id, { type: 'background', count: 0 })
     let runs = { workflows: [], agents: [] } as typeof rt.snapshot.runs
     try {
-      runs = ctx.adapters[rt.snapshot.record.engine]?.loadRuns?.(rt.snapshot.record) ?? runs
+      const record = rt.snapshot.record
+      runs = ctx.store.restoreAgnesDispatches(record, ctx.adapters[record.engine]?.loadRuns?.(record) ?? runs)
     } catch {
       // 读不到追踪数据不影响换引擎
     }

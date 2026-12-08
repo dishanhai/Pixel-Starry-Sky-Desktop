@@ -34,6 +34,13 @@ export interface AppCommandContext {
   /** 右栏概况；代码模式没有概况，传 null */
   openOverview: (() => void) | null
   openFeedback(): void
+  openConnectors?: () => void
+  voice?: () => void
+  rename?: () => void
+  pin?: () => void
+  pinned?: boolean
+  study?: () => void
+  read?: () => string | null
 }
 
 interface Spec {
@@ -73,6 +80,14 @@ const SPECS: Spec[] = [
     description: () => 'appCommand.archive',
     available: c => !!c.archive,
     run: c => done(c.archive!),
+  },
+  {
+    name: 'rename', group: 'chat', description: () => 'appCommand.rename',
+    available: c => !!c.rename, run: c => done(c.rename!),
+  },
+  {
+    name: 'pin', group: 'chat', description: c => c.pinned ? 'appCommand.unpin' : 'appCommand.pin',
+    available: c => !!c.pin, run: c => done(c.pin!),
   },
   {
     name: 'model',
@@ -121,8 +136,20 @@ const SPECS: Spec[] = [
     name: 'mcp',
     group: 'view',
     description: () => 'appCommand.mcp',
-    available: c => inSession(c) && !!c.openOverview,
-    run: c => done(c.openOverview!),
+    available: c => inSession(c) && !!(c.openConnectors ?? c.openOverview),
+    run: c => done((c.openConnectors ?? c.openOverview)!),
+  },
+  {
+    name: 'voice', group: 'view', description: () => 'appCommand.voice',
+    available: c => !!c.voice, run: c => done(c.voice!),
+  },
+  {
+    name: 'read', group: 'view', description: () => 'appCommand.read',
+    available: c => !!c.read, run: c => c.read!(),
+  },
+  {
+    name: 'study', group: 'view', description: () => 'appCommand.study',
+    available: c => !!c.study, run: c => done(c.study!),
   },
   {
     name: 'feedback',

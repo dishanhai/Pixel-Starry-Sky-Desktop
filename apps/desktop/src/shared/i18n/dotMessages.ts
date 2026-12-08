@@ -1,6 +1,34 @@
 // ChatGPT Dot：引擎和主进程报错的英文原文（en 与 throw 的文字一字不差，translateMessage 按它换成中文），和后加的界面文字。
 // 其余 Dot 界面文字在 modelChannelMessages.ts 开头。
 export const dotMessages = {
+  'dot.quota.title': { zh: "\u8ba2\u9605\u4e0e\u989d\u5ea6", en: "Subscription and usage" },
+  'dot.quota.plan': { zh: "\u5f53\u524d\u8ba2\u9605", en: "Current subscription" },
+  'dot.quota.daily': { zh: "Dot \u81ea\u8eab\u6bcf\u65e5\u989d\u5ea6", en: "Dot daily allowance" },
+  'dot.quota.dailyUnavailable': { zh: "去官方 Dot 查看", en: "View in official Dot" },
+  'dot.textTooLong': { zh: '文字超过本地发送上限，完整草稿已保留。可缩短文字，或保存为文本文件后附上。', en: 'This exceeds the desktop text limit. Your full draft is kept. Shorten it or attach a text file.' },
+  'dot.dismissFailed': { zh: '关闭提示', en: 'Dismiss notice' },
+  'dot.queue.confirming': { zh: '正在投递，等待确认…', en: 'Waiting for delivery confirmation…' },
+  'dot.queue.failed': { zh: '消息未送达，原文已保留。', en: 'Message not delivered. The original text is preserved.' },
+  'dot.queue.notDelivered': { zh: '未送达', en: 'Not delivered' },
+  'Dot message exceeds the desktop text limit': { zh: '文字超过本地发送上限，未发送。', en: 'This exceeds the desktop text limit and was not sent.' },
+  'Dot HTTP 413': { zh: 'Dot 拒收了这条过长的消息。可缩短文字，或保存为文本文件后附上。', en: 'Dot rejected this oversized message. Shorten it or attach a text file.' },
+  'Dot delivery unknown; full message text was not confirmed': { zh: '未确认 Dot 收到完整原文，请打开官方对话核对。', en: 'Full message delivery was not confirmed. Check the official Dot conversation.' },
+  'Dot delivery unknown; not all attachments were confirmed': {
+    zh: '未确认 Dot 收到全部附件。请到官方对话检查缺少哪些图，再补发缺失的部分。',
+    en: 'Not all attachments were confirmed. Check the official Dot conversation before sending any missing files.',
+  },
+  'dot.quota.loading': { zh: "读取中…", en: "Reading…" },
+  'dot.quota.readFailed': { zh: "读取失败", en: "Read failed" },
+  'dot.quota.notReported': { zh: "未报告", en: "Not reported" },
+  'dot.quota.observedSource': { zh: "含同账号的 Codex 额度记录", en: "Includes Codex usage reported for this account" },
+  'dot.quota.shared': { zh: "Work / Codex \u5171\u4eab\u989d\u5ea6", en: "Shared Work / Codex allowance" },
+  'dot.quota.remaining': { zh: "\u5269\u4f59 {percent}", en: "{percent} remaining" },
+  'dot.quota.resetAt': { zh: "\u91cd\u7f6e\uff1a{time}", en: "Resets {time}" },
+  'dot.quota.observedAt': { zh: "\u4e0a\u6b21\u8bfb\u53d6\uff1a{time}", en: "Last checked: {time}" },
+  'dot.quota.stale': { zh: "\u4e0a\u6b21\u5237\u65b0\u5931\u8d25\uff0c\u4ee5\u5b98\u65b9\u9875\u9762\u4e3a\u51c6", en: "Last refresh failed; check the official page" },
+  'dot.quota.fiveHours': { zh: "5 \u5c0f\u65f6", en: "5 hours" },
+  'dot.quota.week': { zh: "\u6bcf\u5468", en: "Weekly" },
+  'dot.quota.manage': { zh: "\u67e5\u770b Work / Codex \u7528\u91cf", en: "View Work / Codex usage" },
   'dot.experimental': { zh: '实验', en: 'Experimental' },
   'dot.experimentalHint': {
     zh: '实验功能：通过 ChatGPT 网页的接口连接，ChatGPT 改版后可能暂时用不了',
@@ -98,7 +126,7 @@ export const dotMessages = {
   'dot.suggest.lookup.fill': { zh: '帮我查一下', en: 'Look up ' },
   'dot.error.generic': { zh: 'Dot 出错了，请重试', en: 'Something went wrong with Dot. Please retry.' },
   'dot.error.signIn': {
-    zh: '在 Codex 里登录 ChatGPT Pro 账号后才能用 Dot',
+    zh: '在 Codex 里登录支持 Dot 的 ChatGPT 账号',
     en: 'Sign in to ChatGPT with Codex to use Dot',
   },
   'dot.error.accountChanged': {

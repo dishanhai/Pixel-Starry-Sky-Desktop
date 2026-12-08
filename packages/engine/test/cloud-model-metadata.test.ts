@@ -73,12 +73,17 @@ describe('automatic model display', () => {
     const fetcher = vi.fn<typeof fetch>(async url =>
       Response.json(
         String(url).includes('models.dev')
-          ? { deepseek: { models: { 'future-v9-flash': { cost: { input: 0.5, output: 1.5 } } } } }
+          ? {
+              deepseek: {
+                models: { 'future-v9-flash': { cost: { input: 0.5, output: 1.5 }, limit: { context: 256000 } } },
+              },
+            }
           : {
               data: [
                 {
                   id: 'deepseek/future-v9-flash',
                   description: 'First line.\nSecond line.',
+                  context_length: 128000,
                   pricing: { prompt: '0.000002', completion: '0.000005' },
                 },
                 {
@@ -104,6 +109,7 @@ describe('automatic model display', () => {
     expect(refs).toEqual({
       'deepseek-blue/future-v9-flash': expect.objectContaining({
         description: 'First line. Second line.',
+        contextWindow: 256000,
         price: { currency: 'USD', input: 0.5, output: 1.5 },
       }),
       'grok-blue/future-grok': expect.objectContaining({

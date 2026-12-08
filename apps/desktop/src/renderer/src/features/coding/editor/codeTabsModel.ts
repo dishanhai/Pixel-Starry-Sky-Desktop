@@ -15,6 +15,20 @@ export function withView(g: CodeTabGroup, id: string, view?: CodeTabView): CodeT
   return { ...g, views: view ? { ...rest, [id]: view } : rest }
 }
 
+/** Pick closable tabs in this group relative to the clicked tab, not the active one. */
+export function codeTabsToClose(
+  tabs: readonly string[],
+  target: string,
+  kind: 'others' | 'right' | 'saved' | 'all',
+  dirty: (id: string) => boolean,
+): string[] {
+  const index = tabs.indexOf(target)
+  if (index < 0) return []
+  if (kind === 'right') return tabs.slice(index + 1)
+  if (kind === 'others') return tabs.filter(id => id !== target)
+  return kind === 'saved' ? tabs.filter(id => !dirty(id)) : [...tabs]
+}
+
 export const EMPTY_GROUP: CodeTabGroup = { tabs: [], active: null }
 /** 同时保留的编辑器实例上限（超出的按最近最少使用释放） */
 export const EDITOR_CAP = 12

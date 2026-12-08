@@ -11,7 +11,7 @@ import { app, BrowserWindow, dialog, net, powerMonitor, session, shell, type Ipc
 import { dataRoot, localRoot } from '../app/data-dir'
 import * as ipc from '../ipc/guard'
 import { nativeText, windowLocale } from '../app/ui-language'
-import { EngineHost } from '@pixelsky/engine'
+import { CloudModelIq, EngineHost } from '@pixelsky/engine'
 import { ENGINES, codexSubagentModels, isChatProject, type HostEvent, type SessionRecord } from '@pixelsky/protocol'
 import type { AppContext } from '../app/context'
 import { platformCalls, platformCharges, accountCalls, accountSummary } from '../platform/billing'
@@ -34,6 +34,8 @@ import { initProviders } from '../providers/providers'
 import { initSubagents } from '../subagents/ipc'
 import { initVoice } from '../voice/voice'
 import { initAi } from '../ai/ipc'
+import { initAoskInspector } from './aosk-inspector-ipc'
+import { initAosk } from '../aosk/ipc'
 import { Extensions } from '../extensions/ipc'
 import { historyEnabled, historyServer } from './history-mcp'
 import { threadsServer } from './threads-mcp'
@@ -65,7 +67,8 @@ export async function initEngine(ctx: AppContext): Promise<void> {
   ctx.providers = initProviders(ctx)
   const subagents = initSubagents(ctx)
   initVoice()
-  initAi(ctx)
+  const assess = initAi(ctx)
+  initAoskInspector(ctx)
   initImage(ctx)
   const sessionEnv = await initPlatform(
     id =>
@@ -132,6 +135,8 @@ export async function initEngine(ctx: AppContext): Promise<void> {
     if (typeof enabled !== 'boolean') throw new Error('参数不对')
     return systemProxy.setEnabled(enabled)
   })
+  const modelIq = new CloudModelIq((url, init) => net.fetch(url, init))
+  ipc.handle('modelIq:refresh', (_event, force) => modelIq.refresh(force === true))
   const h = new EngineHost({
     systemProxy: engine => systemProxy.forEngine(engine),
     // 没装 Node.js 时一键安装 Codex / Claude Code 先装一份私有的（docs/ui/engine-update.md §7）；net.fetch 走系统代理
@@ -174,6 +179,7 @@ export async function initEngine(ctx: AppContext): Promise<void> {
     onQuota: quota => ctx.events.broadcast('quota:changed', quota),
   })
   ctx.engine = h
+  initAosk(ctx,assess)
   // 闲置多久关引擎进程（docs/engine-idle-release.md）：只管本机，值的校验在宿主里
   ipc.handle('engine:idleRelease', () => h.idleRelease())
   ipc.handle('engine:setIdleRelease', (_event, minutes: unknown) => h.setIdleRelease(minutes))
@@ -201,6 +207,24 @@ export async function initEngine(ctx: AppContext): Promise<void> {
         ]
       : []
     return h.modelDisplayReferences(ids, force === true)
+  })
+  ipc.handle('modelUsage:month', () => h.usageSummary({ range: '30d', filter: {}, now: Date.now() }).groups.model)
+  ipc.handle('quota:localWindowValues', (_event, engine: unknown, ranges: unknown) => {
+    if (engine !== 'codex' && engine !== 'claude' && engine !== 'antigravity') return []
+    if (!Array.isArray(ranges) || ranges.length > 2) return []
+    const now = Date.now()
+    if (
+      !ranges.every(
+        r =>
+          Number.isSafeInteger(r?.from) &&
+          Number.isSafeInteger(r?.to) &&
+          r.from >= now - 8 * 86_400_000 &&
+          r.from < r.to &&
+          r.to <= now,
+      )
+    )
+      return []
+    return h.localWindowValues(engine, ranges)
   })
   registerQuotaIpc(h)
   watchSleep(h)

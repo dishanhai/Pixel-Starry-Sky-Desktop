@@ -337,6 +337,10 @@ function finish(status = 'completed') {
       item: { type: 'agentMessage', id: `msg-${child}`, text: 'sub' },
     })
     childUsage(child, 10000, 1100)
+    if (process.env.FAKE_CODEX_USAGE_REPLAY) {
+      childUsage(child, 9000, 900)
+      childUsage(child, 10000, 1100)
+    }
   }
   emit('item/completed', {
     threadId: thread,
@@ -344,21 +348,30 @@ function finish(status = 'completed') {
     item: { type: 'agentMessage', id: current.item, text: current.text },
   })
   total += 100
-  emit('thread/tokenUsage/updated', {
+  const rootUsage = {
     threadId: thread,
     turnId: current.id,
     tokenUsage: {
       total: {
         inputTokens: total,
-        cachedInputTokens: total / 2,
+        ...(process.env.FAKE_CODEX_MISSING_CACHE ? {} : { cachedInputTokens: total / 2 }),
         cacheWriteInputTokens: 0,
         outputTokens: total / 10,
         totalTokens: total * 1.1,
       },
-      last: { inputTokens: 100, cachedInputTokens: 50, outputTokens: 10, totalTokens: 110 },
+      last: {
+        inputTokens: 100,
+        ...(process.env.FAKE_CODEX_MISSING_CACHE ? {} : { cachedInputTokens: 50 }),
+        outputTokens: 10,
+        totalTokens: 110,
+      },
       modelContextWindow: 128000,
     },
-  })
+  }
+  if (process.env.FAKE_CODEX_USAGE_REPLAY)
+    emit('thread/tokenUsage/updated', { ...rootUsage, turnId: 'previous-viewer-turn' })
+  emit('thread/tokenUsage/updated', rootUsage)
+  if (process.env.FAKE_CODEX_USAGE_REPLAY) emit('thread/tokenUsage/updated', rootUsage)
   emit('turn/completed', { threadId: thread, turn: { id: current.id, status, error: null } })
   if (child) setTimeout(() => childUsage(child, 10500, 1200), 20)
   if (together) {
@@ -437,16 +450,14 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         data: [
           {
             hooks: process.env.FAKE_AGNES_DISPATCH_TRUSTED
-              ? [
-                  {
-                    source: 'plugin',
-                    pluginId: 'pixelsky-agnes-dispatch@pixelsky-agnes-builtin',
-                    eventName: 'preToolUse',
-                    matcher: '^(collaboration[.:]?)?(spawn_agent|Agent)$',
-                    enabled: true,
-                    trustStatus: 'trusted',
-                  },
-                ]
+              ? ['preToolUse', 'postToolUse'].map(eventName => ({
+                  source: 'plugin',
+                  pluginId: 'pixelsky-agnes-dispatch@pixelsky-agnes-builtin',
+                  eventName,
+                  matcher: '^((collaboration[.:])?(spawn_agent|Agent)|collaborationspawn_agent)$',
+                  enabled: true,
+                  trustStatus: eventName === 'postToolUse' ? process.env.FAKE_AGNES_RECEIPT_TRUST ?? 'trusted' : 'trusted',
+                }))
               : [],
           },
         ],
@@ -460,6 +471,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         config: {
           ...(process.env.FAKE_CODEX_NO_MODEL ? {} : { model: 'fake-codex' }),
           model_provider: process.env.FAKE_CODEX_PROVIDER ?? 'fake',
+          ...(process.env.FAKE_CODEX_DEVELOPER_NOTE
+            ? { developer_instructions: process.env.FAKE_CODEX_DEVELOPER_NOTE }
+            : {}),
           windows: { sandbox: 'elevated' },
           ...(process.env.FAKE_CODEX_ADVISOR
             ? {
@@ -533,7 +547,10 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         break
       }
       if (m.method === 'thread/resume' && resumeFails()) {
-        out({ id: m.id, error: { code: -32000, message: 'thread not found: ' + p.threadId } })
+        out({
+          id: m.id,
+          error: { code: -32000, message: process.env.FAKE_CODEX_RESUME_ERROR || 'thread not found: ' + p.threadId },
+        })
         break
       }
       if (m.method === 'thread/resume' && providerLock) {
@@ -763,7 +780,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
           .beforeDispatch(
             {
               hook_event_name: 'PreToolUse',
-              tool_name: 'spawn_agent',
+              tool_name: 'collaborationspawn_agent',
               session_id: thread,
               turn_id: id,
               tool_input: input,
@@ -804,6 +821,37 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       // 缓停：收到 turn/interrupt 后约 1 秒才回 interrupted，且不会自己结束
       turn = { id, item: 'msg-' + next, text: '收到：' + text, timer: null, slow: text.includes('缓停') }
       emit('turn/started', { threadId: thread, turn: { id, status: 'inProgress' } })
+      if (text === 'test live TODO') {
+        response(m, { turn: { id, status: 'inProgress' } })
+        const plan = [
+          { step: '[1] Build', status: 'inProgress' },
+          { step: '[1.1] API', status: 'inProgress' },
+          { step: '[1.2] UI', status: 'pending' },
+        ]
+        const updateTodo = () =>
+          emit('item/completed', {
+            threadId: thread,
+            turnId: id,
+            item: {
+              type: 'mcpToolCall',
+              id: 'todo-' + plan[1].status,
+              status: 'completed',
+              server: 'pixelsky_live_todo',
+              tool: 'update_todo',
+              arguments: { plan },
+              result: { content: [{ type: 'text', text: 'TODO updated.' }] },
+            },
+          })
+        updateTodo()
+        setTimeout(() => {
+          if (turn?.id !== id) return
+          plan[1].status = 'completed'
+          plan[2].status = 'inProgress'
+          updateTodo()
+          finish('completed')
+        }, 350)
+        break
+      }
       if (process.env.FAKE_CODEX_IMAGE_PATH) {
         const item = { type: 'imageView', id: 'view-image-' + next, path: process.env.FAKE_CODEX_IMAGE_PATH }
         emit('item/started', { threadId: thread, turnId: id, item })

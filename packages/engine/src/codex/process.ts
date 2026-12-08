@@ -1,5 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
+import { Duplex } from 'node:stream'
+import WebSocket from 'ws'
 import type { Launcher } from '../adapter'
 import { LineSplitter, TailBuffer, droppedRef } from '../jsonl'
 import { logger, redact } from '../log'
@@ -46,6 +48,8 @@ export class CodexProcess {
   /** close() / kill() 之后为真：退出不算异常（日志用） */
   private stopping = false
   readonly exitPromise: Promise<void>
+  private socket?: WebSocket
+  private socketReady?: Promise<void>
 
   constructor(
     launcher: Launcher,
@@ -54,6 +58,7 @@ export class CodexProcess {
     env: NodeJS.ProcessEnv,
     handlers: RpcHandlers,
     tag?: CodexProcessTag,
+    proxy = false,
   ) {
     this.child = spawn(launcher.command, [...launcher.args, ...args], {
       cwd,
@@ -84,33 +89,60 @@ export class CodexProcess {
       this.pending.delete(id as number)
       request.reject(new Error(`Codex response too large (${Math.round(dropped.length / 1024 / 1024)} MB), dropped`))
     })
-    this.child.stdout.on('data', (data: Buffer) => {
-      for (const line of splitter.push(decoder.write(data))) {
-        let value: Message
-        try {
-          value = object(JSON.parse(line))
-        } catch {
-          continue
-        }
-        if (typeof value.method === 'string') {
-          // 处理器抛错（例如落盘失败）：记日志、接着处理后面的消息，不能变成主进程未捕获异常（审查报告 2026-10-14）
-          try {
-            if (typeof value.id === 'string' || typeof value.id === 'number')
-              handlers.request(value.id, value.method, object(value.params))
-            else handlers.notification(value.method, object(value.params))
-          } catch (err) {
-            log.error('处理 Codex 消息出错', { method: value.method, error: (err as Error).message })
-          }
-        } else if (typeof value.id === 'number') {
-          const request = this.pending.get(value.id)
-          if (!request) continue
-          clearTimeout(request.timer)
-          this.pending.delete(value.id)
-          if (value.error) request.reject(new Error(redact(string(object(value.error).message) || 'Codex RPC error')))
-          else request.resolve(object(value.result))
-        }
+    const receive = (line: string): void => {
+      let value: Message
+      try {
+        value = object(JSON.parse(line))
+      } catch {
+        return
       }
-    })
+      if (typeof value.method === 'string') {
+        // 处理器抛错（例如落盘失败）：记日志、接着处理后面的消息，不能变成主进程未捕获异常（审查报告 2026-10-14）
+        try {
+          if (typeof value.id === 'string' || typeof value.id === 'number')
+            handlers.request(value.id, value.method, object(value.params))
+          else handlers.notification(value.method, object(value.params))
+        } catch (err) {
+          log.error('处理 Codex 消息出错', { method: value.method, error: (err as Error).message })
+        }
+      } else if (typeof value.id === 'number') {
+        const request = this.pending.get(value.id)
+        if (!request) return
+        clearTimeout(request.timer)
+        this.pending.delete(value.id)
+        if (value.error) request.reject(new Error(redact(string(object(value.error).message) || 'Codex RPC error')))
+        else request.resolve(object(value.result))
+      }
+    }
+    if (proxy) {
+      // Codex's proxy relays bytes to its local control socket. The socket speaks WebSocket, not JSONL.
+      const io = Duplex.from({
+        writable: this.child.stdin,
+        readable: this.child.stdout,
+      } as unknown as Parameters<typeof Duplex.from>[0]) // Node accepts a readable/writable pair.
+      const socket = new WebSocket('ws://localhost/', {
+        createConnection: () => io,
+        handshakeTimeout: 8_000,
+        maxPayload: 32 * 1024 * 1024,
+      })
+      this.socket = socket
+      this.socketReady = new Promise<void>((resolve, reject) => {
+        socket.once('open', resolve)
+        socket.once('error', reject)
+        socket.once('close', () => reject(new Error('Codex shared host disconnected')))
+      })
+      void this.socketReady.catch(() => {})
+      socket.on('error', error => {
+        this.stderr.push(redact(error.message))
+        this.child.stdin.end()
+      })
+      socket.on('close', () => this.child.stdin.end())
+      socket.on('message', data => receive(String(data)))
+    } else {
+      this.child.stdout.on('data', (data: Buffer) => {
+        for (const line of splitter.push(decoder.write(data))) receive(line)
+      })
+    }
     this.exitPromise = new Promise(resolve => {
       const finish = (code: number | null): void => {
         if (this.exited) return
@@ -147,7 +179,11 @@ export class CodexProcess {
     this.write({ id, error: { code: -32601, message } })
   }
   private write(value: unknown): void {
-    if (!this.exited && !this.child.stdin.destroyed) this.child.stdin.write(JSON.stringify(value) + '\n')
+    if (this.exited || this.child.stdin.destroyed) return
+    if (this.socket) {
+      if (this.socket.readyState === WebSocket.OPEN)
+        this.socket.send(JSON.stringify({ jsonrpc: '2.0', ...object(value) }))
+    } else this.child.stdin.write(JSON.stringify(value) + '\n')
   }
   request(method: string, params: unknown = {}, timeoutMs = 30_000): Promise<Message> {
     if (this.exited) return Promise.reject(new Error('Codex process exited'))
@@ -162,6 +198,7 @@ export class CodexProcess {
     })
   }
   async initialize(experimentalApi = false): Promise<Message> {
+    if (this.socketReady) await this.socketReady
     const result = await this.request('initialize', {
       clientInfo: { name: 'pixelsky', title: 'Pixel Starry Sky', version: '0.1.0' },
       capabilities: { experimentalApi },
@@ -172,6 +209,7 @@ export class CodexProcess {
   async close(timeoutMs = 2_000): Promise<void> {
     if (!this.alive) return
     this.stopping = true
+    this.socket?.close()
     this.child.stdin.end()
     const timer = setTimeout(() => this.kill(), timeoutMs)
     await this.exitPromise

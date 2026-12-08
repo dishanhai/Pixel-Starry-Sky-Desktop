@@ -16,7 +16,7 @@ import { ToolError } from '../ToolsUi'
 import { openRightTab } from '../workspaceStore'
 import { mcpActions, topTools } from './overviewModel'
 import type { SectionProps } from './OverviewPanel'
-import { FilterChips, Meter, Pill, SectionLink, StatusTile, SUB_LABEL, Tag, Unit } from './Section'
+import { FilterChips, Meter, NOTE, Pill, Section, SectionLink, SUB_LABEL, Tag } from './Section'
 
 type Group = 'attn' | 'ok' | 'off'
 const groupOf = (c: Connector): Group =>
@@ -27,59 +27,33 @@ const RANK: Record<Connector['status'], number> = { failed: 0, auth: 1, connecte
 export function McpSection({ active, mcp }: SectionProps) {
   useI18n()
   const { list, report, actions, error } = mcp
-  if (!active || !list.length) return null
+  if (!active) return null
   const sum = summarize(list)
+  const summary = report?.live
+    ? tr('overview.mcpConnected', { count: sum.connected })
+    : list.length
+      ? tr('overview.mcpConfigured', { count: list.length })
+      : tr('overview.ctxUnreported')
   return (
-    <StatusTile
+    <Section
       id="mcp"
       icon={Plug}
-      title={tr('overview.mcp')}
+      title={tr('overview.connectors')}
       tone={sum.attention > 0 ? 'warn' : undefined}
-      value={
-        !report ? (
-          <>
-            {list.length}
-            <Unit>{tr('overview.mcpUnitServers')}</Unit>
-          </>
-        ) : sum.attention > 0 ? (
-          <>
-            {sum.attention}
-            <Unit>{tr('overview.mcpUnitAttention')}</Unit>
-          </>
-        ) : (
-          <>
-            {sum.connected}
-            <Unit>{tr('overview.mcpUnitConnected', { total: list.length })}</Unit>
-          </>
-        )
-      }
-      folded={`${tr('overview.mcp')} ${
-        sum.attention > 0
-          ? tr('overview.mcpAttention', { count: sum.attention })
-          : tr('overview.mcpConnected', { count: sum.connected })
-      }`}
-      visual={
-        <span className="mt-1 flex flex-wrap gap-[3px]">
-          {list.map(c => (
-            <i
-              key={c.name}
-              title={`${displayName(c)}：${tr(STATUS_KEY[c.status])}`}
-              className={cn('size-[7px] rounded-full', DOT[c.status])}
-            />
-          ))}
-        </span>
-      }
-      sub={
-        report ? tr('overview.mcpToolsCalls', { tools: sum.tools, calls: sum.calls }) : tr('overview.mcpNotConnected')
-      }
+      summary={summary}
+      right={summary}
     >
-      <McpDetail list={list} report={report} actions={actions} />
+      {list.length ? (
+        <McpDetail list={list} report={report} actions={actions} />
+      ) : (
+        <p className={NOTE}>{tr(report?.live ? 'overview.mcpNone' : 'overview.ctxUnreported')}</p>
+      )}
       {error && (
         <div className="mt-1.5">
           <ToolError error={error} />
         </div>
       )}
-    </StatusTile>
+    </Section>
   )
 }
 

@@ -464,6 +464,7 @@ function NewTaskRow() {
   const claudeCatalog = useEngineCatalog('claude')
   const codexCatalog = useEngineCatalog('codex')
   const agyCatalog = useEngineCatalog('antigravity')
+  const openCodeCatalog = useEngineCatalog('opencode')
   const fixed = prefs.newTask.mode === 'fixed' ? prefs.newTask.choice : null
   const groups = buildChannelMenu({
     selection: fixed,
@@ -474,6 +475,7 @@ function NewTaskRow() {
       chatgpt: selfModelOptions('codex', codexCatalog?.models),
       google: selfModelOptions('antigravity', agyCatalog?.models),
     },
+    opencodeModels: selfModelOptions('opencode', openCodeCatalog?.models),
     providers: providers.providers,
     engines,
     remembered: prefs.executors,

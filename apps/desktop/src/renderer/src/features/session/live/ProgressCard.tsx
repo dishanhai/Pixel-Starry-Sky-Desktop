@@ -201,9 +201,10 @@ function Steps({ plan, working }: { plan: Plan; working: boolean }) {
         if (folded && s.status === 'completed') return null
         return (
           <li
-            key={i}
+            key={s.taskKey ?? i}
+            data-todo-child={s.taskKey?.includes('.') || undefined}
             aria-current={i === active ? 'step' : undefined}
-            className="flex items-start gap-2 rounded-md px-1.5 py-[3px] text-list"
+            className="flex items-start gap-2 rounded-md px-1.5 py-[3px] text-list data-[todo-child=true]:ml-5"
           >
             <StepMark status={s.status} live={working} />
             <span
@@ -332,7 +333,7 @@ function Agents({
                       )
                     )}
                   </span>
-                  {(a.modelSource === 'agnes' || a.modelSource === 'agnes-match') && (
+                  {(a.modelSource === 'agnes' || a.modelSource === 'agnes-match' || a.modelSource === 'agnes-unadopted') && (
                     <span className="w-fit">
                       <AgnesModelBadge source={a.modelSource} />
                     </span>

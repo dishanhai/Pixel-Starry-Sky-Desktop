@@ -44,7 +44,15 @@ export function DotFile({
 }) {
   const key = useDotKey()
   const room = useContext(DotRoomContext) ?? key
-  const image = !!localUrl || isDotImage(file)
+  const fileId = file.fileId
+  const [metadata, setMetadata] = useState<{ room: string; fileId: string; name: string; mime: string }>()
+  const info = metadata?.room === room && metadata.fileId === fileId ? metadata : undefined
+  const cached = fileId ? dotImageCache.peek(room, fileId) : undefined
+  const resolved = info ? { ...file, name: info.name || file.name, mime: info.mime || file.mime } : file
+  const image = !!localUrl || !!cached || isDotImage(resolved)
+  // Some Dot history entries have only the file ID, even for a sent image.
+  const needsInfo = !image && !info && file.type === 'file' && !!fileId &&
+    (!file.mime || file.mime === 'application/octet-stream') && !/\.[a-z0-9]{1,8}$/i.test(file.name)
   const [loaded, setLoaded] = useState<{ room: string; file: string; url: string }>()
   const [localFailed, setLocalFailed] = useState<string>()
   const [decoded, setDecoded] = useState<string>()
@@ -54,10 +62,10 @@ export function DotFile({
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const tile = useRef<HTMLButtonElement>(null)
-  const name = file.name || tr('dot.attachment')
+  const name = resolved.name || tr('dot.attachment')
   const local = localUrl && localUrl !== localFailed ? localUrl : undefined
   const wanted = (!local && near) || open
-  const warmed = wanted && file.fileId ? dotImageCache.peek(room, file.fileId) : undefined
+  const warmed = wanted ? cached : undefined
   const url = warmed?.url ?? (wanted && loaded?.room === room && loaded.file === file.fileId ? loaded.url : '')
   const source = local || (error ? '' : url)
   const ready = !!source && (decoded === source || (warmed?.url === source && warmed.decoded))
@@ -67,18 +75,25 @@ export function DotFile({
   }
   useEffect(() => {
     const el = tile.current
-    if (!el || !image || compact) return
+    if (!el || (!image && !needsInfo) || compact) return
     const observer = new IntersectionObserver(([entry]) => setNear(entry.isIntersecting), { rootMargin: '300px' })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [image, compact])
+  }, [image, needsInfo, compact])
   useEffect(() => {
-    const fileId = file.fileId
+    if (!needsInfo || !near || !fileId) return
+    let gone = false
+    void window.pixelsky?.dotChat.fileInfo(key, fileId).then(file => {
+      if (!gone) setMetadata({ room, fileId, ...file })
+    }).catch(() => undefined) // Leave the normal download card usable if optional metadata is unavailable.
+    return () => { gone = true }
+  }, [fileId, key, near, needsInfo, room])
+  useEffect(() => {
     if (!image || !wanted || !fileId) return
     let gone = false
     setBusy(true)
     setError('')
-    const loading = dotImageCache.acquire(room, fileId, () => loadDotImage(key, fileId, file.mime, name))
+    const loading = dotImageCache.acquire(room, fileId, () => loadDotImage(key, fileId, resolved.mime, name))
     void loading.url
       .then(objectUrl => {
         if (!gone) setLoaded({ room, file: fileId, url: objectUrl })
@@ -94,7 +109,7 @@ export function DotFile({
       loading.release()
       setLoaded(undefined)
     }
-  }, [key, room, file.fileId, file.mime, image, name, wanted, attempt])
+  }, [key, room, fileId, resolved.mime, image, name, wanted, attempt])
   const save = async () => {
     if (!file.fileId || busy) return
     setBusy(true)

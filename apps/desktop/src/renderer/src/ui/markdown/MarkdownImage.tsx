@@ -3,6 +3,8 @@ import { tr } from '@/i18n/core'
 import { ZoomableImage } from '@/ui/ImageViewer'
 import { linkPathText } from './pathLinks'
 import { cn } from '@/ui/cn'
+import { ResponseImage } from './ResponseImage'
+import { isResponseImageData } from '../../../../shared/types/response-images'
 import { SVG_BACKDROP } from './svg'
 
 export interface MarkdownImageSource {
@@ -63,6 +65,7 @@ function WorkspaceImage({ path, alt, reader }: { path: string; alt: string; read
 /** 本地图片经会话文件接口读取为 data URL；不把机器上的原始路径交给浏览器。 */
 export function MarkdownImage({ src, alt, title }: { src?: string; alt?: string; title?: string }) {
   const reader = useContext(MarkdownImageContext)
+  if (src && isResponseImageData(src)) return <ResponseImage input={src} alt={alt || title} />
   const path = linkPathText(src, false)
   const name = alt || title || path?.split(/[\\/]/).pop() || tr('markdown.image.name')
   if (path) return <WorkspaceImage path={path} alt={name} reader={reader} />

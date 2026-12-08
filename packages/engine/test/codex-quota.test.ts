@@ -53,7 +53,7 @@ const rpc = (): { method?: string; params?: Record<string, unknown> }[] => {
   }
 }
 
-/** 额度自己发的 account/rateLimits/read（检测时 catalog 读的那次不带参数；额度的要重置卡明细，显式传 false） */
+/** 额度自己发的 account/rateLimits/read（复位积分明细通过显式传 false 请求） */
 const quotaReads = () =>
   rpc().filter(m => m.method === 'account/rateLimits/read' && m.params?.excludeResetCreditDetails === false)
 

@@ -1,6 +1,50 @@
 // AI 写提交信息（docs/ui/ai-commit-codex-warnings-history.md §2、docs/ui/ai-commit-channels.md）：Git 面板的按钮和提示、
 // 换通道的菜单、出错的说法、设置页
 export const aiMessages = {
+  'aoskExec.title': { zh: '阶段执行模型与推理档位', en: 'Stage execution model and effort' },
+  'aoskExec.recommended': { zh: '当前渠道建议', en: 'Recommendation for this channel' },
+  'aoskExec.effort': { zh: '推理档位', en: 'Reasoning effort' },
+  'aoskExec.defaultEffort': { zh: '默认强度', en: 'Default effort' },
+  'aoskExec.auto': { zh: '新阶段按偏好采用可用档位', en: 'New stages use an available tier for this preference' },
+  'aoskExec.apply': { zh: '采用建议', en: 'Use recommendation' },
+  'aoskExec.locked': { zh: '已锁定', en: 'Pinned' },
+  'aoskExec.pin': { zh: '锁定当前选择', en: 'Pin selection' },
+  'aoskExec.follow': { zh: '沿用会话设置', en: 'Follow session settings' },
+  'aoskRoute.modelUnknown': { zh: '模型未回报', en: 'Model unreported' },
+  'aoskRoute.callFailed': { zh: '独立模型调用失败（{reason}）。', en: 'Independent model call failed ({reason}).' },
+  'aoskRoute.budget': {
+    zh: '独立模型通道无法保证本任务的硬 Token 上限。确定性监理仍在运行。',
+    en: 'The independent model channel cannot enforce this hard token budget. Rule-based supervision remains active.',
+  },
+  'aoskRoute.repeat': {
+    zh: '本轮同一条命令连续返回三次失败，请检查重试策略。',
+    en: 'The same command failed three times in this turn. Check the retry policy.',
+  },
+  'aoskRoute.conflict': {
+    zh: '助手声称全部测试通过，同轮最近一次可见测试命令却返回非零退出码。',
+    en: 'The assistant claimed all tests passed, but the latest visible test command in this turn returned a nonzero exit code.',
+  },
+  'aoskRoute.title': { zh: '角色模型与最近调用', en: 'Role models and latest calls' },
+  'aoskRoute.strategy': { zh: '路由策略', en: 'Routing policy' },
+  'aoskRoute.role': { zh: '模型职责', en: 'Model role' },
+  'aoskRoute.model': { zh: '该角色使用的模型', en: 'Pinned role model' },
+  'aoskRoute.auto': { zh: '自动 · 跟随 AI 辅助通道', en: 'Automatic · follow AI assist channel' },
+  'aoskRoute.manual': { zh: '手动 · 按角色指定', en: 'Manual · pin each role' },
+  'aoskRoute.mixed': { zh: '混合 · 可覆盖角色模型', en: 'Mixed · optional role overrides' },
+  'aoskRoute.choose': { zh: '选择可用模型', en: 'Choose an available model' },
+  'aoskRoute.intent': { zh: '意图识别', en: 'Intent' },
+  'aoskRoute.plan': { zh: '规划', en: 'Planning' },
+  'aoskRoute.supervise': { zh: '独立监理', en: 'Supervision' },
+  'aoskRoute.judge': { zh: '异常裁决', en: 'Adjudication' },
+  'aoskRoute.review': { zh: '独立审查', en: 'Review' },
+  'aoskRoute.distill': { zh: '信息精炼', en: 'Distillation' },
+  'aoskRoute.defaultModel': { zh: '引擎默认模型', en: 'Engine default' },
+  'aoskRoute.unavailable': { zh: '当前角色没有可用的授权模型', en: 'No authorized model available for this role' },
+  'aoskRoute.saveIssue': {
+    zh: '本次选择仅在当前窗口生效，配置存储不可用。',
+    en: 'Storage unavailable. This selection applies to this window only.',
+  },
+  'aoskRoute.tokens': { zh: '输入 {input} / 输出 {output} Token', en: '{input} input / {output} output tokens' },
   'aiCommit.buttonVia': { zh: 'AI 写提交信息 · {via}', en: 'Write commit message with AI · {via}' },
   'aiCommit.stopHint': { zh: '停止生成', en: 'Stop generating' },
   'aiCommit.menu.open': { zh: '换一条通道写', en: 'Write with another channel' },
@@ -140,5 +184,13 @@ export const aiMessages = {
   'aiCommit.settings.instructionsPlaceholder': {
     zh: '例如：用 Conventional Commits，标题用英文',
     en: 'e.g. Use Conventional Commits',
+  },
+  'aoskRoute.protectedWrite': {
+    zh: '执行记录显示写入了敏感位置或工作区外路径：{paths}。请核对是否属于本次任务。',
+    en: 'A completed write touched protected paths or paths outside the workspace: {paths}. Verify that it was in scope.',
+  },
+  'aoskRoute.verifyWriteScope': {
+    zh: '核对授权范围与实际变更，不自动回退或删除。',
+    en: 'Compare the actual change with the authorized scope. Do not automatically revert or delete it.',
   },
 } as const

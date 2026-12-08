@@ -39,6 +39,18 @@ export interface TurnUsage {
   models: Record<string, ModelTurnUsage>
   /** 这一轮总耗时（毫秒） */
   durationMs: number
+  /** Native Codex scopes; models above remains the combined, billable view. */
+  codexCache?: {
+    main: CodexCacheCounts
+    agents?: CodexCacheCounts
+  }
+}
+
+export interface CodexCacheCounts {
+  /** Total input including cached tokens. */
+  input: number
+  /** Null only if the app-server did not supply a complete cache count. */
+  read: number | null
 }
 
 export interface RequestCacheUsage {

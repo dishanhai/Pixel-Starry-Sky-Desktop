@@ -182,6 +182,41 @@ export const ENGINES: Record<EngineId, EngineDescriptor> = {
     accent: null,
     nativeModelPrefix: 'gemini-',
   },
+  opencode: {
+    id: 'opencode',
+    name: 'OpenCode',
+    short: 'OC',
+    caps: {
+      imageInput: true,
+      interrupt: true,
+      resume: true,
+      steer: false,
+      rewind: false,
+      fork: false,
+      sideChat: false,
+      liveModelSwitch: false,
+      livePermissionSwitch: false,
+      permissionModes: ['ask'],
+      efforts: [],
+      ultracode: false,
+      fast: false,
+      thinkingSummaries: false,
+      backgroundTasks: false,
+      agentTrace: false,
+      promptSuggestions: false,
+      alwaysScopes: [],
+      costUsd: false,
+      selfUpdate: false,
+      launchSettings: false,
+      pluginCommands: false,
+      platformSwitch: false,
+    },
+    wireApi: 'native',
+    platformVendors: [],
+    unlabeledGroups: false,
+    accent: null,
+    nativeModelPrefix: null,
+  },
   dot: {
     id: 'dot',
     name: 'ChatGPT Dot',
@@ -267,7 +302,7 @@ export const ENGINES: Record<EngineId, EngineDescriptor> = {
   },
 }
 
-export const ENGINE_ORDER: readonly EngineId[] = ['claude', 'codex', 'pixel', 'omp', 'antigravity', 'dot']
+export const ENGINE_ORDER: readonly EngineId[] = ['claude', 'codex', 'pixel', 'omp', 'antigravity', 'opencode', 'dot']
 
 /** 版本号 a 是否比 b 新（按点分的数字逐段比，-beta 之类的后缀不计） */
 export function isNewerVersion(a: string | null | undefined, b: string | null | undefined): boolean {

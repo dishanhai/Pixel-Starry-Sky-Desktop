@@ -42,8 +42,9 @@ describe('CommandMenu', () => {
       </I18nProvider>,
     )
     const headings = [...html.matchAll(/role="presentation"[^>]*>([^<]+)</g)].map(m => m[1])
-    expect(headings).toEqual(['对话', '模型与模式', '查看'])
+    expect(headings).toEqual(['引擎原生命令', '对话', '模型与模式', '查看'])
     // 标题不占选项的序号：键盘上下选仍按命令走
     expect(html.match(/data-command-index=/g)).toHaveLength(6)
+    expect(html.match(/<svg /g)).toHaveLength(6)
   })
 })

@@ -288,6 +288,17 @@ export function CommandPaletteProvider({ children }: { children: ReactNode }) {
       () => openRightTab('browser'),
       OPEN_BUILTIN_BROWSER.label,
     )
+    if (window.pixelsky) {
+      add('chatgpt.native', 'nativeChat.title', 'terminal.categoryWorkbench', MessageSquare, () => {
+        setAppMode('chat')
+        setPage('native-chat')
+      })
+    }
+    if (window.pixelsky?.platform === 'win32') {
+      add('chatgpt.desktop', 'palette.chatGptDesktop', 'terminal.categoryWorkbench', MessageSquare, () =>
+        window.pixelsky!.app.open('chatgpt-desktop'),
+      )
+    }
     add('inbox.open', 'projectTools.inbox.palette', 'terminal.categoryWorkbench', ListChecks, () =>
       openRightTab('tasks'),
     )

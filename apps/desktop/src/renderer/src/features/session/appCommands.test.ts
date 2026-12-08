@@ -129,3 +129,12 @@ describe('像素星空处理的 Codex 命令', () => {
     expect(typedAppCommand('fast')).toBeNull()
   })
 })
+
+it('offers the added commands only with their real actions and routes MCP to connectors', () => {
+  const extra = { rename: vi.fn(), pin: vi.fn(), voice: vi.fn(), study: vi.fn(), read: vi.fn(() => null), openConnectors: vi.fn() }
+  const ctx = context({}, extra)
+  expect(names(ctx)).toEqual(expect.arrayContaining(['rename', 'pin', 'voice', 'study', 'read']))
+  for (const name of ['rename', 'pin', 'voice', 'study', 'read', 'mcp']) expect(runAppCommand(name, ctx)).toBeNull()
+  for (const action of Object.values(extra)) expect(action).toHaveBeenCalledOnce()
+  expect(runAppCommand('read', context())).toBeUndefined()
+})

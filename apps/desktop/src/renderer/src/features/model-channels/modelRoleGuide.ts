@@ -15,8 +15,11 @@ export function modelRoleGuide(
   detail?: ModelDetail,
   publicDescription?: string,
 ): ReturnType<typeof getModelRoleGuide> {
-  const baseline = getModelRoleGuide(id, getLocale() === 'en-US' ? 'en' : 'zh')
-  const main = detail?.main ?? publicDescription ?? baseline?.main ?? ''
+  const lang = getLocale() === 'en-US' ? 'en' : 'zh'
+  const baseline = getModelRoleGuide(id, lang)
+  // Public catalogs currently return English; use the localized model profile in Chinese.
+  const description = lang === 'zh' ? (baseline?.main ?? publicDescription) : (publicDescription ?? baseline?.main)
+  const main = detail?.main ?? description ?? ''
   const evaluator = detail?.evaluator ?? baseline?.evaluator ?? ''
   return main || evaluator ? { main, evaluator } : undefined
 }

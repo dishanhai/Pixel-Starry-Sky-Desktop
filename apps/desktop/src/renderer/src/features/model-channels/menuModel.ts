@@ -43,6 +43,17 @@ export function splitChannels(
 /** 显示着但失效了（只有上面那个例外会这样） */
 export const isBroken = (g: ChannelGroupView): boolean => isUnset(g.state)
 
+/** Only the model picker's navigation is merged. Dot still uses its own row target. */
+export function mergeDotTab(channels: MenuChannels): MenuChannels {
+  if (!channels.shown.some(group => group.channel === 'dot')) return channels
+  const chatgpt = [...channels.shown, ...channels.unset].find(group => group.channel === 'chatgpt')
+  if (!chatgpt) return channels
+  const shown = channels.shown.flatMap(group =>
+    group.channel !== 'dot' ? [group] : channels.shown.includes(chatgpt) ? [] : [chatgpt],
+  )
+  return { shown, unset: channels.unset.filter(group => group.channel !== 'chatgpt') }
+}
+
 /** 打开时停在哪：上次看的还在就用它，否则当前通道，再否则第一个显示的，都没有就是添加页 */
 export function resolveView(
   view: ChannelId | 'add' | null,

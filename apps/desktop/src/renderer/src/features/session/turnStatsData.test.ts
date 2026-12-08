@@ -12,6 +12,14 @@ const usage: TurnUsage = {
 const values = (u: TurnUsage) => Object.fromEntries(replyStatParts(u).parts.map(p => [p.key, p.text]))
 
 describe('每轮回复统计', () => {
+  it('shows Codex main and agent cache independently of combined model totals', () => {
+    const separated = { ...usage, codexCache: { main: { input: 100, read: 98 }, agents: { input: 100, read: 0 } } }
+    expect(values(separated).cacheHitRate).toBe('主会话缓存 98% · 子智能体缓存 0%')
+    expect(values({ ...separated, codexCache: { main: { input: 100, read: null } } }).cacheHitRate).toBe(
+      '主会话缓存 未报告',
+    )
+    expect(values({ ...separated, codexCache: { main: { input: 100, read: null } } })).not.toHaveProperty('cacheRead')
+  })
   it('多模型先汇总，区分普通输入、含缓存输入、输出和总量', () => {
     expect(values(usage)).toMatchObject({
       elapsed: '12s',

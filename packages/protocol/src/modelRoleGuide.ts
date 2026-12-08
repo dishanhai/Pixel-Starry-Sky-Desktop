@@ -17,6 +17,13 @@ const exact: ReadonlyMap<string, Localized> = new Map([
     },
   ],
   [
+    'gpt-6.2-sol',
+    {
+      zh: ['次旗舰通用模型，承接 GPT-6.1 Sol，适合日常开发、代码审查和多步骤任务。','适合评估跨模块开发和验证工作。'],
+      en: ['Sub-flagship general model, succeeding GPT-6.1 Sol, for daily development, code review, and multi-step work.','Assess cross-module development and verification.'],
+    },
+  ],
+  [
     'gpt-5.6-sol',
     {
       zh: ['次旗舰：适合复杂开发、前端布局设计和多阶段交付。', '适合审查跨模块改动与验收条件，不必用于简单初筛。'],

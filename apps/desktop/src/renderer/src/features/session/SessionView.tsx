@@ -2,7 +2,7 @@ import { useI18n } from '@/i18n/I18nProvider'
 import { tr, translateMessage } from '../../i18n/core'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Bot, GitBranch, History, MessagesSquare } from 'lucide-react'
+import { Bot, GitBranch, History, ListTodo, MessagesSquare } from 'lucide-react'
 import { SessionHeader } from './SessionHeader'
 import { TerminalView } from '@/features/terminal/TerminalView'
 import { screens } from '@/features/terminal/screens'
@@ -22,6 +22,7 @@ import { ComposerArea } from './ComposerArea'
 import { WelcomeView } from './WelcomeView'
 import { hasConversation } from './conversation'
 import { LiveTranscript } from './live/LiveTranscript'
+import { TranscriptProjection } from './aosk/Projection'
 import { ApprovalStack } from './live/approvals/ApprovalStack'
 import { AsyncQuestionCard, saveDismissedAsyncQuestion, useDismissedAsyncQuestions } from './live/AsyncQuestionCard'
 import { NextStepCard } from './live/NextStepCard'
@@ -375,9 +376,10 @@ function LiveSessionView({
   const fullProgress = useProgress(snapshot, docked)
   // 极简模式：计划写在对话末尾，浮动卡片只剩子智能体（docs/ui/minimal-mode.md §3）
   const minimal = useMinimal()
-  const inlinePlan = minimal && !!snapshot && snapshot.state !== 'idle' ? fullProgress.plan : null
+  const codexTodo = snapshot?.record.engine === 'codex'
+  const inlinePlan = !codexTodo && minimal && !!snapshot && snapshot.state !== 'idle' ? fullProgress.plan : null
   const progress =
-    minimal && fullProgress.plan
+    (codexTodo || minimal) && fullProgress.plan
       ? { ...fullProgress, plan: null, visible: fullProgress.visible && fullProgress.agents.length > 0 }
       : fullProgress
   const traceInStrips = hasRuns && !progress.visible
@@ -798,6 +800,7 @@ function LiveSessionView({
                         <MessageActionsContext.Provider value={branch.messageActions}>
                           <ApprovalWaitContext.Provider value={approvalWait}>
                             <RunCommandContext.Provider value={runCommand}>
+                              <TranscriptProjection snapshot={snapshot}>
                               <LiveTranscript
                                 snapshot={snapshot}
                                 footer={
@@ -836,6 +839,7 @@ function LiveSessionView({
                                   )
                                 }
                               />
+                              </TranscriptProjection>
                             </RunCommandContext.Provider>
                           </ApprovalWaitContext.Provider>
                         </MessageActionsContext.Provider>
@@ -964,6 +968,17 @@ function LiveSessionView({
                             {composerTools.shown.map(tool => (
                               <Fragment key={tool}>{toolNodes[tool]}</Fragment>
                             ))}
+                            {codexTodo && (
+                              <button
+                                type="button"
+                                className="press inline-flex items-center rounded px-1 hover:bg-hover hover:text-fg"
+                                aria-label={tr('projectTools.tasksTitle')}
+                                title={tr('projectTools.tasksTitle')}
+                                onClick={() => openRightTab('tasks')}
+                              >
+                                <ListTodo size={14} />
+                              </button>
+                            )}
                           </>
                         }
                       />

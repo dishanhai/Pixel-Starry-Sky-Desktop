@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
-import { AgnesForeignRegistration, registerBundledDispatch, trustedDispatchHook } from '../src/codex/agnes-dispatch'
+import { AgnesForeignRegistration, registerBundledDispatch, dispatchHookState } from '../src/codex/agnes-dispatch'
 import type { run } from '../src/exec'
 
 const pluginId = 'pixelsky-agnes-dispatch@pixelsky-agnes-builtin'
@@ -12,23 +12,23 @@ const trusted = {
   source: 'plugin',
   pluginId,
   eventName: 'preToolUse',
-  matcher: '^(collaboration[.:]?)?(spawn_agent|Agent)$',
+  matcher: '^((collaboration[.:])?(spawn_agent|Agent)|collaborationspawn_agent)$',
   enabled: true,
   trustStatus: 'trusted',
 }
 const hooks = (hook: Record<string, unknown>) => ({ data: [{ hooks: [hook] }] })
 describe('Agnes native dispatch trust', () => {
-  it('requires the exact bundled, enabled, trusted plugin on the loaded thread', () => {
-    expect(trustedDispatchHook(hooks(trusted))).toBe(true)
-    for (const change of [
-      { trustStatus: 'untrusted' },
-      { trustStatus: 'modified' },
-      { enabled: false },
-      { source: 'user' },
-      { pluginId: 'pixelsky-agnes-dispatch@unrelated' },
-      { matcher: 'Bash' },
-    ]) {
-      expect(trustedDispatchHook(hooks({ ...trusted, ...change }))).toBe(false)
+  it('distinguishes changed or unapproved hooks from missing and unavailable checks', () => {
+    expect(dispatchHookState(hooks(trusted), 'preToolUse')).toBe('ok')
+    expect(dispatchHookState(hooks(trusted), 'postToolUse')).toBe('missing')
+    expect(dispatchHookState(hooks({ ...trusted, eventName: 'postToolUse', trustStatus: 'managed' }), 'postToolUse')).toBe('ok')
+    expect(dispatchHookState(null, 'preToolUse')).toBe('unavailable')
+    expect(dispatchHookState(hooks({ ...trusted, enabled: false }), 'preToolUse')).toBe('disabled')
+    for (const status of ['modified', 'untrusted']) {
+      expect(dispatchHookState(hooks({ ...trusted, trustStatus: status }), 'preToolUse')).toBe(status)
+    }
+    for (const change of [{ source: 'user' }, { pluginId: 'another-plugin' }, { matcher: 'Bash' }]) {
+      expect(dispatchHookState(hooks({ ...trusted, ...change }), 'preToolUse')).toBe('missing')
     }
   })
 })
@@ -44,7 +44,7 @@ describe('Agnes built-in registration', () => {
       .mockResolvedValueOnce(result({ marketplaces: [] }))
       .mockResolvedValueOnce(result({ marketplaceName: 'pixelsky-agnes-builtin' }))
       .mockResolvedValueOnce(result({ installed: [] }))
-      .mockResolvedValueOnce(result({ pluginId, version: '0.1.2' }))
+      .mockResolvedValueOnce(result({ pluginId, version: '0.1.4' }))
     await Promise.all([
       registerBundledDispatch(launcher, env, bundle, cmd),
       registerBundledDispatch(launcher, env, bundle, cmd),
@@ -52,18 +52,37 @@ describe('Agnes built-in registration', () => {
     expect(cmd.mock.calls.map(([, args]) => args)).toEqual([
       ['plugin', 'marketplace', 'list', '--json'],
       ['plugin', 'marketplace', 'add', bundle, '--json'],
-      ['plugin', 'list', '--json'],
+      ['plugin', 'list', '--marketplace', 'pixelsky-agnes-builtin', '--json'],
       ['plugin', 'add', pluginId, '--json'],
     ])
     expect(cmd.mock.calls.every(call => call[2] === env)).toBe(true)
+  })
+
+  it('uses unscoped listing only on older Codex that does not accept --marketplace', async () => {
+    const cmd = vi
+      .fn<typeof run>()
+      .mockResolvedValueOnce(result({ marketplaces: [recognized] }))
+      .mockResolvedValueOnce({
+        ok: false,
+        started: true,
+        stdout: '',
+        stderr: "error: unexpected argument '--marketplace' found",
+        error: 'exit 2',
+      })
+      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.4' }] }))
+    await expect(registerBundledDispatch(launcher, env, bundle, cmd)).resolves.toEqual({ replaced: null })
+    expect(cmd.mock.calls.slice(1).map(([, args]) => args)).toEqual([
+      ['plugin', 'list', '--marketplace', 'pixelsky-agnes-builtin', '--json'],
+      ['plugin', 'list', '--json'],
+    ])
   })
 
   it('updates an enabled stale copy through native add', async () => {
     const cmd = vi
       .fn<typeof run>()
       .mockResolvedValueOnce(result({ marketplaces: [recognized] }))
-      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.0' }] }))
-      .mockResolvedValueOnce(result({ pluginId, version: '0.1.2' }))
+      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.3' }] }))
+      .mockResolvedValueOnce(result({ pluginId, version: '0.1.4' }))
     await registerBundledDispatch(launcher, env, bundle, cmd)
     expect(cmd.mock.calls[2][1]).toEqual(['plugin', 'add', pluginId, '--json'])
   })
@@ -79,7 +98,7 @@ describe('Agnes built-in registration', () => {
           .mockResolvedValueOnce(result({ marketplaces: [{ ...recognized, root: old }] }))
           .mockResolvedValueOnce(result({ removed: true }))
           .mockResolvedValueOnce(result({ marketplaceName: 'pixelsky-agnes-builtin' }))
-          .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.2' }] }))
+          .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.4' }] }))
         await expect(registerBundledDispatch(launcher, env, bundle, cmd)).resolves.toEqual({ replaced: old })
         expect(cmd.mock.calls.slice(1, 3).map(([, args]) => args)).toEqual([
           ['plugin', 'marketplace', 'remove', 'pixelsky-agnes-builtin', '--json'],
@@ -107,7 +126,7 @@ describe('Agnes built-in registration', () => {
       .mockResolvedValueOnce(result({ marketplaces: [git] }))
       .mockResolvedValueOnce(result({ removed: true }))
       .mockResolvedValueOnce(result({ marketplaceName: 'pixelsky-agnes-builtin' }))
-      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.2' }] }))
+      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.4' }] }))
     await expect(registerBundledDispatch(launcher, env, bundle, agreed, 'https://x/fork')).resolves.toEqual({
       replaced: 'https://x/fork',
     })
@@ -117,7 +136,7 @@ describe('Agnes built-in registration', () => {
     const cmd = vi
       .fn<typeof run>()
       .mockResolvedValueOnce(result({ marketplaces: [{ name: 'pixelsky-agnes-builtin', root: bundle }] }))
-      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.2' }] }))
+      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.4' }] }))
     await expect(registerBundledDispatch(launcher, env, bundle, cmd)).resolves.toEqual({ replaced: null })
     expect(cmd).toHaveBeenCalledTimes(2)
   })
@@ -131,7 +150,7 @@ describe('Agnes built-in registration', () => {
       .mockResolvedValueOnce(result({ removed: true }))
       .mockResolvedValueOnce(result({ marketplaces: [] }))
       .mockResolvedValueOnce(result({ marketplaceName: 'pixelsky-agnes-builtin' }))
-      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.2' }] }))
+      .mockResolvedValueOnce(result({ installed: [{ pluginId, enabled: true, version: '0.1.4' }] }))
     await expect(registerBundledDispatch(launcher, env, bundle, cmd)).resolves.toEqual({ replaced: 'D:\\old\\agnes' })
     expect(cmd.mock.calls[1][1]).toEqual(['plugin', 'marketplace', 'remove', 'pixelsky-agnes-builtin', '--json'])
   })

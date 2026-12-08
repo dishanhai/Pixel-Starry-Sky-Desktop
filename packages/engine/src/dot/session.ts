@@ -8,7 +8,7 @@ import type {
   WorkflowRun,
 } from '@pixelsky/protocol'
 import type { ChatSeed } from '../chat-log'
-import { DOT_FILE_LIMIT, dotRetryable } from './client'
+import { DOT_FILE_LIMIT, dotRetryable, dotTextRejected } from './client'
 import type { EngineSession, SessionContext } from '../adapter'
 import type { DotClient, DotIdentity, DotMessage, DotWorkflow } from './client'
 
@@ -249,7 +249,8 @@ export class DotSession implements EngineSession {
     } catch (error) {
       // A poll can fail while the user is sending guidance. Settle that delivery before ending the turn.
       await turn.guidance?.catch(() => undefined)
-      if (attempted && !confirmed) this.ctx.emit({ type: 'input_ack', id: userItemId, state: 'uncertain' })
+      if (attempted && !confirmed && !dotTextRejected(error))
+        this.ctx.emit({ type: 'input_ack', id: userItemId, state: 'uncertain' })
       this.ctx.emit({
         type: 'turn_completed',
         turnId,

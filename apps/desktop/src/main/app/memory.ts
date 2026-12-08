@@ -2,7 +2,7 @@
 // 只在换档、首条、心跳时写日志；崩溃时把最近 10 条和整机内存写进「渲染进程退出」。
 import { app, type WebContents } from 'electron'
 import { logger } from '@pixelsky/engine'
-import type { NativeMemory, RendererMemorySample } from '../../shared/types/memory'
+import type { LocalWorkspaceSample, MemorySampleReply, NativeMemory, RendererMemorySample } from '../../shared/types/memory'
 
 const log = logger('perf')
 
@@ -53,6 +53,7 @@ export interface MemorySample {
 export interface AppMetric {
   pid: number
   type: string
+  cpu?: { cumulativeCPUUsage?: number }
   memory: { workingSetSize: number; privateBytes?: number }
 }
 
@@ -450,13 +451,59 @@ function relieve(sample: Pick<MemorySample, 'at' | 'system' | 'engine'>): void {
 /** 整机还能用的内存（MB）：物理可用和可提交余量取小的；界面按它定切走的对话保留几个（docs/ui/performance.md §5.3） */
 export const roomMb = (s: SystemMem): number => Math.min(s.freeMb, s.commitFreeMb ?? Infinity)
 
-/** log:sample 的处理：界面报来的数 + 主进程同一时刻的数；回复下一次采样的间隔和整机还能用的内存 */
-export function onRendererSample(contents: WebContents, raw: unknown): { intervalMs: number; freeMb?: number } {
+interface WorkspaceCpuPoint {
+  at: number
+  rendererPid: number
+  main: number | null
+  renderer: number | null
+}
+const priorCpu = new WeakMap<WebContents, WorkspaceCpuPoint>()
+
+export function workspaceCpuPoint(metrics: readonly AppMetric[], rendererPid: number, at: number): WorkspaceCpuPoint {
+  const counter = (pid: number): number | null => {
+    const value = metrics.find(proc => proc.pid === pid)?.cpu?.cumulativeCPUUsage
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+  }
+  return { at, rendererPid, main: counter(process.pid), renderer: counter(rendererPid) }
+}
+
+export function workspaceSample(
+  sample: MemorySample,
+  point: WorkspaceCpuPoint,
+  prior: WorkspaceCpuPoint | undefined,
+): LocalWorkspaceSample {
+  const ms = prior ? point.at - prior.at : 0
+  const cpu = (value: number | null, previous: number | null | undefined) =>
+    value !== null && previous != null && value >= previous && ms > 0 ? (value - previous) * 100_000 / ms : null
+  return {
+    at: sample.at,
+    browserCpu: cpu(point.main, prior?.main),
+    rendererCpu: prior?.rendererPid === point.rendererPid ? cpu(point.renderer, prior.renderer) : null,
+    browserRssMb: sample.main.rssMb,
+    rendererWorkingSetMb: sample.processes.renderer?.workingSetMb ?? null,
+    systemTotalMb: sample.system.totalMb,
+    systemAvailableMb: sample.system.freeMb,
+    localEngineProcesses: sample.engine.processes,
+    localRunningEngines: sample.engine.running,
+    mountedTerminalViews: sample.renderer?.terminals ?? null,
+  }
+}
+
+/** Use the existing shared diagnostics sample; the sidebar does not start another polling timer. */
+export function onRendererSample(contents: WebContents, raw: unknown): MemorySampleReply {
   if (!deps) return { intervalMs: NORMAL_MS }
   const metrics = app.getAppMetrics()
   deps.check(metrics)
-  const sample = collect(parseRendererSample(raw), contents.getOSProcessId(), metrics)
-  return { intervalMs: record(sample), freeMb: roomMb(sample.system) }
+  const pid = contents.getOSProcessId()
+  const sample = collect(parseRendererSample(raw), pid, metrics)
+  const cpu = workspaceCpuPoint(metrics, pid, sample.at)
+  const previous = priorCpu.get(contents)
+  priorCpu.set(contents, cpu)
+  return {
+    intervalMs: record(sample),
+    freeMb: roomMb(sample.system),
+    workspace: workspaceSample(sample, cpu, previous),
+  }
 }
 
 /**

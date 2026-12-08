@@ -334,6 +334,19 @@ export function EngineDetail({
               />
             </>
           )}
+          {e.id === 'codex' && (
+            <Row
+              title={tr('settings.engines.EngineDetail.sharedHost')}
+              description={tr('settings.engines.EngineDetail.sharedHostHint')}
+              control={
+                <Switch
+                  checked={config.codexSharedHost === true}
+                  label={tr('settings.engines.EngineDetail.sharedHost')}
+                  onChange={on => run({ codexSharedHost: on })}
+                />
+              }
+            />
+          )}
           {/* 输入预测（docs/ui/codex-input-prediction.md）：实验，默认关 */}
           {e.id === 'codex' && (
             <Row

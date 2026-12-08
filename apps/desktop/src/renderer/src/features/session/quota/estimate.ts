@@ -1,4 +1,4 @@
-import type { QuotaProvider, UsageGroupRow } from '@pixelsky/protocol'
+import type { LocalWindowValue, QuotaProvider, UsageGroupRow } from '@pixelsky/protocol'
 import { estimateCost, officialPrice } from '@pixelsky/protocol'
 import type { QuotaEntry } from './quotaModel'
 import type { QuotaHistory, QuotaObservation } from './observations'
@@ -23,6 +23,7 @@ export interface WindowEstimate {
   emptyAt: number | null
   basis: 'recent' | 'window' | null
   collection?: ForecastCollection
+  money?: { observedUsd: number; projectedUsd: number | null; partial: boolean }
   /** Percentage points available per hour (short windows) or day. This is a budget, not a forecast. */
   budget: { percent: number; unit: 'hour' | 'day' } | null
 }
@@ -47,8 +48,16 @@ function recentTrend(points: readonly QuotaObservation[], latest: QuotaObservati
     }
     return { rate: null, collection }
   }
-  // Reduce the influence of an unusually bursty or idle interval. Don't estimate from a one-point rounding step.
-  const rates = candidates.map(p => Math.max(0, latest.used - p.used) / (latest.time - p.time)).sort((a, b) => a - b)
+  // Median pairwise slope: a jump in the most recent reading does not set every slope.
+  const pointsInWindow = [...points.filter(p => p.time >= latest.time - lookback && p.time < latest.time), latest]
+  const rates = pointsInWindow
+    .flatMap((start, i) =>
+      pointsInWindow
+        .slice(i + 1)
+        .filter(end => end.time - start.time >= minSpan)
+        .map(end => Math.max(0, end.used - start.used) / (end.time - start.time)),
+    )
+    .sort((a, b) => a - b)
   const middle = Math.floor(rates.length / 2)
   return { rate: rates.length % 2 ? rates[middle]! : (rates[middle - 1]! + rates[middle]!) / 2 }
 }
@@ -96,6 +105,25 @@ export function windowEstimate(
     result.collection = { state: 'elapsed' }
   }
   return result
+}
+
+/** Local CLI usage at API rates, not subscription billing or an account-wide total. */
+export function forecastWindowMoney(
+  data: LocalWindowValue,
+  from: number,
+  observedAt: number,
+  resetsAt: number,
+  estimate: WindowEstimate,
+): NonNullable<WindowEstimate['money']> | undefined {
+  if (!data.priced) return undefined
+  const elapsed = observedAt - from
+  const enoughData = data.priced >= 3 && elapsed >= Math.min(6 * HOUR, (resetsAt - from) * 0.1)
+  const horizon = Math.min(estimate.emptyAt ?? resetsAt, resetsAt)
+  const projectedUsd =
+    enoughData && !data.unpriced && estimate.basis && elapsed > 0 && horizon >= observedAt
+      ? (data.usd * (horizon - from)) / elapsed
+      : null
+  return { observedUsd: data.usd, projectedUsd, partial: data.unpriced > 0 }
 }
 
 export interface MonthValue {

@@ -183,6 +183,7 @@ export interface EngineLocalConfig {
   subagentFollowAdvisor?: boolean
   subagentAdvisor?: import('../subagentAdvisor').SubagentAdvisor | null
   inputPrediction: InputPrediction
+  codexSharedHost?: boolean
   autoReviewModel: string | null
   /** 周限快到时自动用重置卡（docs/ui/codex-reset-card.md）；只对 Codex 生效，null 关 */
   resetCreditAuto: import('../quota').ResetCreditAuto | null

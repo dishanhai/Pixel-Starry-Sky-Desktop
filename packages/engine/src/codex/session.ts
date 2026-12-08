@@ -2,23 +2,23 @@ import {
   AgnesForeignRegistration,
   registerBundledDispatch,
   startDispatchBridge,
-  trustedDispatchHook,
+  dispatchHookState,
   type DispatchDecision,
   type DispatchMode,
   type DispatchRequest,
+  type DispatchReceipt,
 } from './agnes-dispatch'
 import { agnesEffort } from './agnes-effort'
+import { CODEX_TODO_INSTRUCTIONS, startCodexTodo, TODO_SERVER, TODO_TOOL } from './todo'
 import {
   ADVISOR_FAILURE_TEXT,
   advisorCandidates,
   evaluateAdvisor,
   hasConfiguredSubagent,
   localDifficulty,
-  subagentAdvice,
   selectedAdvisorModel,
   type AdvisorEvaluator,
 } from './subagent-advisor'
-import type { AgnesAttribution } from './agnes-attribution'
 import { GenTimer } from '../genTimer'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
@@ -43,6 +43,7 @@ import type {
   TurnOutcome,
   Item,
   ModelTurnUsage,
+  TurnUsage,
 } from '@pixelsky/protocol'
 import {
   AUTO_REVIEW_TEXT,
@@ -72,6 +73,7 @@ import { CodexProcess, array, object, string, type Message } from './process'
 import { readCodexTurns, revertTarget } from './branch'
 import { codexCatalog, codexModelSees } from './catalog'
 import { codexThreadName } from './native'
+import { readCodexDispatchInput } from './runs'
 import { describeError, logger } from '../log'
 import { forkToProvider } from './provider-switch'
 import { lockHolderReport } from './lock-holders'
@@ -97,6 +99,7 @@ import { queueSettings } from '../queue'
 export interface CodexLaunchOptions {
   askQuestions: boolean
   steeringValidated?: boolean
+  sharedHost?: boolean
   /** 用户追加的启动参数，放在 app-server --listen stdio:// 后面、像素星空自己的 -c 前面（docs/ui/engine-launch.md §3） */
   args?: string[]
   /** 自动压缩触发点（百分比）；null 用 Codex 自己的（GitHub #20） */
@@ -114,7 +117,6 @@ export interface CodexLaunchOptions {
   advisorPublicMetadata?: Pick<import('../host/cloud-model-metadata').CloudModelMetadata, 'get' | 'refresh'>
   modelDetails?: () => Readonly<Record<string, import('@pixelsky/protocol').ModelDetail>>
   subagentFollowAdvisor?: boolean
-  currentSubagentFollowAdvisor?: () => boolean
   currentSubagentAdvisor?: () => import('@pixelsky/protocol').SubagentAdvisor | null
   evaluateSubagent?: AdvisorEvaluator
   dispatchBundle?: string | null
@@ -403,6 +405,7 @@ export async function codexLaunchConfig(
   askFlag: boolean,
 ): Promise<{
   args: string[]
+  configOverrides: Record<string, unknown>
   env: NodeJS.ProcessEnv
   /** 经本机网关时的 provider 名（pixelsky / pixelsky-custom），不经网关为 null */
   gatewayProvider: string | null
@@ -418,7 +421,9 @@ export async function codexLaunchConfig(
   const environment = { ...baseEnv },
     // 用户追加的参数放在像素星空自己的 -c 前面：同一个配置项写两次时后写的生效
     args = [...(options.args ?? [])]
+  const configOverrides: Record<string, unknown> = Object.create(null)
   const config = (key: string, value: unknown): void => {
+    configOverrides[key] = value
     args.push('-c', `${key}=${tomlValue(value)}`)
   }
   // 平台和自定义 API 都经本机网关；provider 名分开，Codex 按 provider 存的状态互不串
@@ -525,6 +530,7 @@ export async function codexLaunchConfig(
   }
   return {
     args,
+    configOverrides,
     env: environment,
     gatewayProvider,
     ownAskFlag,
@@ -539,7 +545,15 @@ type Speed = 'off' | 'fast' | 'ultrafast'
 const speedOf = (s: Pick<SessionSettings, 'fast' | 'ultrafast'>): Speed =>
   !s.fast ? 'off' : s.ultrafast ? 'ultrafast' : 'fast'
 
+function hasUsageCounts(value: unknown): boolean {
+  const usage = object(value)
+  return [usage.inputTokens, usage.outputTokens, usage.totalTokens].every(
+    n => typeof n === 'number' && Number.isFinite(n) && n >= 0,
+  )
+}
+
 export class CodexSession implements EngineSession {
+  private procSharedHost = false
   private dispatchBridge?: Awaited<ReturnType<typeof startDispatchBridge>>
   private dispatchMode?: DispatchMode
   /** 起派遣组件时没成功的原因（docs/ui/codex-subagent-model.md §11） */
@@ -550,10 +564,38 @@ export class CodexSession implements EngineSession {
   private agnes: { at: number; issue: AgnesIssue | null } | null = null
   private dispatchAbort = new AbortController()
 
-  private async evaluateDispatch(input: DispatchRequest, signal: AbortSignal): Promise<DispatchDecision> {
-    const settings = this.options.currentSubagentAdvisor
+  private currentAdvisor() {
+    const advisor = this.options.currentSubagentAdvisor
       ? this.options.currentSubagentAdvisor()
       : this.options.subagentAdvisor
+    // Legacy settings did not have a dispatch mode. Use the dispatch hook rather
+    // than evaluating every user turn and injecting transient developer messages.
+    return advisor && !advisor.dispatchMode ? { ...advisor, dispatchMode: 'suggest' as const } : advisor
+  }
+
+  private async dispatchReceipt(
+    input: { threadId: string; turnId: string; toolUseId: string },
+    signal: AbortSignal,
+  ): Promise<DispatchReceipt | null> {
+    const expires = Date.now() + 400
+    const isCurrent = () =>
+      !signal.aborted &&
+      !this.closed &&
+      !!this.active &&
+      input.threadId === this.threadId &&
+      input.turnId === this.nativeTurnId
+    do {
+      if (!isCurrent()) return null
+      const receipt = this.translator.dispatchReceipt(input.toolUseId)
+      if (receipt && (this.dispatchMode !== 'force' || receipt.source === 'agnes')) return receipt
+      await new Promise(resolve => setTimeout(resolve, 25))
+    } while (Date.now() < expires)
+    const last = isCurrent() ? this.translator.dispatchReceipt(input.toolUseId) : null
+    return last && last.source !== 'agnes' && this.dispatchMode === 'force' ? { ...last, source: 'unverified' } : last
+  }
+
+  private async evaluateDispatch(input: DispatchRequest, signal: AbortSignal): Promise<DispatchDecision> {
+    const settings = this.currentAdvisor()
     const mode = this.dispatchMode
     const catalog = this.catalog?.models ?? []
     const ids = this.workerModels()
@@ -570,6 +612,7 @@ export class CodexSession implements EngineSession {
     if (!hasConfiguredSubagent(settings, ids)) return { reason: 'Agnes has no available configured worker model.' }
     if (signal.aborted || this.dispatchAbort.signal.aborted) return { reason: 'Agnes evaluation was canceled.' }
     const decision = (model: string, effort: string | null | undefined): DispatchDecision => {
+      if (mode === 'suggest' && input.toolUseId) this.translator.registerAgnesSuggestion(input.toolUseId, model)
       const marker = mode === 'force' ? randomUUID() : undefined
       if (marker) this.translator.registerAgnesDispatch(marker, model)
       return { model, ...(effort ? { effort } : {}), ...(marker ? { marker } : {}) }
@@ -608,9 +651,7 @@ export class CodexSession implements EngineSession {
       },
     )
     if (!estimate || combined.aborted) return { reason }
-    const current = this.options.currentSubagentAdvisor
-      ? this.options.currentSubagentAdvisor()
-      : this.options.subagentAdvisor
+    const current = this.currentAdvisor()
     if (JSON.stringify(current) !== JSON.stringify(settings))
       return { reason: 'Agnes configuration changed during evaluation.' }
     const model = selectedAdvisorModel(estimate.difficulty, settings, ids, estimate.model)
@@ -662,8 +703,7 @@ export class CodexSession implements EngineSession {
     model: string
     baseline: ReturnType<typeof tokenCounts>
     usageSeen: boolean
-    activity: boolean
-    advisorAbort?: AbortController
+    cacheReported: boolean
     /** Codex 自己开的一轮（目标模式接着做），不是像素星空发的 */
     auto?: boolean
     /** 自己开的一轮已经告诉宿主了（turn_started） */
@@ -695,6 +735,7 @@ export class CodexSession implements EngineSession {
   private readonly childTotals = new Map<string, ReturnType<typeof tokenCounts>>()
   /** 还没记进哪一轮的子智能体用量：这一轮结束时并进去；这一轮已经结束才报的，记进下一轮 */
   private childModels: Record<string, ModelTurnUsage> = {}
+  private childCacheReported = true
   /** 在这个进程里有过动静的子线程：没动静就报的用量是恢复时补报的历史，只当基线（同主线程的 activity） */
   private readonly childActive = new Set<string>()
   private contextWindow: number | null = null
@@ -764,6 +805,10 @@ export class CodexSession implements EngineSession {
       this.agents,
       this.ctx.record().cwd,
       this.options.askQuestions !== false,
+      id =>
+        this.threadId
+          ? readCodexDispatchInput(this.env.CODEX_HOME || join(homedir(), '.codex'), this.threadId, id)
+          : '',
     )
   }
   private async open(): Promise<void> {
@@ -800,7 +845,7 @@ export class CodexSession implements EngineSession {
     } catch (error) {
       // 开关让 Codex 起不来（以后改名 / 去掉了）：不带开关重试一次，之后也不再带，也不再带 Default 模式的协作模式；
       // 开关只是锦上添花，起得来之后的失败（线程、网络）和它无关，照常报错
-      if (this.closed || this.startup !== 'failed') throw error
+      if (this.closed || this.procSharedHost || this.startup !== 'failed') throw error
       this.askFlagRejected = true
       this.options.rejectAsk?.()
       return this.launch(false)
@@ -810,14 +855,22 @@ export class CodexSession implements EngineSession {
     this.askFlag = askFlag
     this.startup = 'pending'
     const record = this.ctx.record()
+    const shared = !!this.options.sharedHost && !viaGateway(record)
+    const extensions = this.ctx.extensions
+    if (
+      shared &&
+      (this.options.args?.length ||
+        extensions?.pathDirs.length ||
+        Object.keys(extensions?.env ?? {}).length ||
+        extensions?.skillRoots?.length)
+    )
+      throw new Error('共享主机不能使用像素星空专属的启动参数、注入环境或技能路径；请将配置放入 Codex 主机后再连接。')
     const launched = await codexLaunchConfig(record, this.env, this.ctx, this.options, askFlag)
     this.dispatchBridge?.close()
     this.dispatchBridge = undefined
-    const advisor = this.options.currentSubagentAdvisor
-      ? this.options.currentSubagentAdvisor()
-      : this.options.subagentAdvisor
+    const advisor = this.currentAdvisor()
     // 经平台线路 / 自定义接口也起派遣钩子，候选按线路的模型表核对（docs/ui/codex-subagent-model.md §10）
-    this.dispatchMode = advisor?.dispatchMode
+    this.dispatchMode = shared ? undefined : advisor?.dispatchMode
     this.routeModels = launched.routeModels
     this.hearsAudio = launched.audio
     this.subagentSkipped = launched.subagentSkipped
@@ -840,7 +893,10 @@ export class CodexSession implements EngineSession {
             )
           ).replaced
         if (this.closed) throw new Error('Codex session is closed')
-        this.dispatchBridge = await startDispatchBridge((input, signal) => this.evaluateDispatch(input, signal))
+        this.dispatchBridge = await startDispatchBridge(
+          (input, signal) => this.evaluateDispatch(input, signal),
+          (input, signal) => this.dispatchReceipt(input, signal),
+        )
         Object.assign(launched.env, this.dispatchBridge.env, { PIXELSKY_AGNES_MODE: this.dispatchMode })
       } catch (error) {
         if (this.closed) throw error
@@ -851,11 +907,25 @@ export class CodexSession implements EngineSession {
       }
     }
     const localDispatch = this.dispatchBridge
+    const todo = shared
+      ? null
+      : await startCodexTodo().catch(error => {
+          log.warn('Could not start the Codex TODO tool', { reason: describeError(error) })
+          return null
+        })
+    if (this.closed) {
+      todo?.close()
+      localDispatch?.close()
+      throw new Error('Codex session is closed')
+    }
     const environment = launched.env,
-      args = ['app-server', '--listen', 'stdio://', ...launched.args]
+      args = shared
+        ? ['app-server', 'proxy']
+        : ['app-server', '--listen', 'stdio://', ...launched.args, ...(todo ? ['-c', todo.config] : [])]
     const ext = this.ctx.extensions,
       gatewayProvider = launched.gatewayProvider
     this.procViaGateway = !!gatewayProvider
+    this.procSharedHost = shared
     this.ownAskFlag = launched.ownAskFlag
     this.windowOverridden = launched.windowOverridden
     const proc = new CodexProcess(
@@ -868,6 +938,7 @@ export class CodexSession implements EngineSession {
         request: (id, method, params) => this.request(id, method, params),
         exit: (_code, tail) => {
           localDispatch?.close()
+          todo?.close()
           // 带开关启动时在 initialize 前退出：connect() 会不带开关重试，不在这里结束这一轮
           if (this.proc !== proc || (askFlag && this.startup === 'pending')) return
           if (!this.closed && this.active) this.finish('failed', tail || 'Codex process exited')
@@ -879,37 +950,55 @@ export class CodexSession implements EngineSession {
         },
       },
       { purpose: 'session', sessionId: record.id },
+      shared,
     )
     this.proc = proc
     try {
       // 额外技能根、turn/start 的 collaborationMode（计划模式）都是实验字段，一律声明实验接口（docs/codex-engine.md §3.5）
       await proc.initialize(true).catch(error => {
         this.startup = 'failed'
+        if (shared)
+          throw new Error('无法连接共享 Codex 主机。请用同一账号运行 codex remote-control start，并确认主机可用。', {
+            cause: error,
+          })
         throw error
       })
       this.startup = 'done'
       if (ext?.skillRoots?.length) await proc.request('skills/extraRoots/set', { extraRoots: ext.skillRoots })
-      this.catalog = await codexCatalog(proc)
+      const [startup, requirements] = await Promise.all([
+        codexCatalog(proc, this.ownAskFlag),
+        proc.request('configRequirements/read').catch(() => ({})),
+      ])
+      this.catalog = startup.catalog
+      if (shared && (this.catalog.authType !== 'chatgpt' || this.catalog.currentProvider !== 'openai'))
+        throw new Error('共享 Codex 主机需要使用同一个 ChatGPT 账号和 OpenAI 官方线路。')
       // 用户自己的 config.toml 也开了同一个功能：警告是他们的，不替他们去掉
-      if (this.ownAskFlag && (await this.userEnabledAsk(proc))) this.ownAskFlag = false
-      const requirements = await proc.request('configRequirements/read').catch(() => ({}))
+      if (this.ownAskFlag && this.userEnabledAsk(startup.config)) this.ownAskFlag = false
       const allowed = array(object(object(requirements).requirements).allowedApprovalPolicies)
       const policy = codexPermission(this.settings.permissionMode)
       if (allowed.length && !allowed.includes(policy.approvalPolicy))
         throw new Error('Codex managed requirements prohibit this permission mode')
       // 用户自己在 config.toml 配的审查人：不是自动审核模式时用它，不替用户改掉
-      const own = string(
-        object(object(await proc.request('config/read', {}).catch(() => ({}))).config).approvals_reviewer,
-      )
+      const ownConfig = object(startup.config.config)
+      const own = string(ownConfig.approvals_reviewer)
       this.ownReviewer = own === 'auto_review' || own === 'guardian_subagent' ? own : 'user'
-      const modelProvider = gatewayProvider ?? (string(environment.PIXELSKY_CODEX_PROVIDER) || undefined)
+      const modelProvider = shared
+        ? 'openai'
+        : (gatewayProvider ?? (string(environment.PIXELSKY_CODEX_PROVIDER) || undefined))
       const threadParams = {
         ...this.reviewer(),
         cwd: record.cwd,
+        ...(shared ? { config: launched.configOverrides } : {}),
         // 显式带上来源：resume / fork 不带时 Codex 沿用线程自己存的来源，平台会话接以前用别的来源开的线程会绕过网关
         ...(modelProvider ? { modelProvider } : {}),
         // 附加文件夹：Codex 只靠可写目录不知道它们在哪，开线程时说一声
-        ...(record.extraDirs?.length ? { developerInstructions: extraDirsNote(record.extraDirs) } : {}),
+        developerInstructions: [
+          string(ownConfig.developer_instructions),
+          record.extraDirs?.length ? extraDirsNote(record.extraDirs) : '',
+          todo ? CODEX_TODO_INSTRUCTIONS : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
         ...(record.model ? { model: record.model } : {}),
         // 线程记着上次的档位：接上旧线程就要盖掉，不然压缩、目标模式的自动轮次还按旧的走
         ...this.serviceTier(),
@@ -950,21 +1039,23 @@ export class CodexSession implements EngineSession {
           // 另一个进程（例如终端里的 codex）正写着这个线程：改开新线程会丢上下文，报给界面让用户选
           if (ACTIVE_WRITER.test((error as Error).message))
             throw codedError('resume.live', { source: record.imported?.source ?? 'other' })
-          // 新版 Codex 不让线程换 provider，换了额度来源就接不上（docs/codex-engine.md §15）：
-          // 分叉到当前来源，上下文整条带过去、轮次 id 不变；线程找不到或已损坏时分叉也失败，再改用新线程
-          try {
-            thread = await forkToProvider(proc, record, threadParams)
-            threadId = string(object(thread.thread).id)
-            log.info('接不上原来的 Codex 线程，分叉到新线程接着聊', {
-              threadId: record.engineSessionId,
-              forked: threadId,
-              reason: describeError(error),
-            })
-          } catch (forkError) {
-            if (!proc.alive) throw forkError
+          if (shared) throw error // Keep the original mobile-visible thread; never silently fork or replace it.
+          if (/thread not found|no rollout found/i.test(describeError(error))) {
+            // A genuinely missing rollout can still be reconstructed from PixelSky history.
             lost = `thread/resume: ${describeError(error)}`
             thread = await proc.request('thread/start', threadParams)
             resumeFailed = true
+          } else if (modelProvider && /cannot change this thread's model provider/i.test(describeError(error))) {
+            // An explicit provider change needs a fork; never discard the thread if the fork fails.
+            thread = await forkToProvider(proc, record, threadParams)
+            threadId = string(object(thread.thread).id)
+            this.resumeNotice = {
+              text: 'Codex provider changed; continued in a fork with the existing conversation',
+              detail: `${record.engineSessionId} → ${threadId}`,
+            }
+          } else {
+            // Transient errors and unsupported configurations must not replace a valid thread.
+            throw error
           }
         }
         // 回退：下次启动才真正截断（thread/revert 会改写记录），撤销回退因此还来得及
@@ -974,7 +1065,7 @@ export class CodexSession implements EngineSession {
             if (target === 'missing') throw new Error('Codex rewind point not found')
             if (target) await proc.request('thread/revert', { threadId, beforeTurnId: target })
           } catch (error) {
-            if (!proc.alive) throw error
+            if (shared || !proc.alive) throw error
             // 找不到截断点或回退失败：不能带着没截断的上下文继续，改用新线程
             lost = `thread/revert: ${describeError(error)}`
             thread = await proc.request('thread/start', threadParams)
@@ -989,7 +1080,7 @@ export class CodexSession implements EngineSession {
             ...threadParams,
           })
         } catch (error) {
-          if (!proc.alive) throw error
+          if (shared || !proc.alive) throw error
           lost = `thread/fork: ${describeError(error)}`
           thread = await proc.request('thread/start', threadParams)
         }
@@ -1195,8 +1286,7 @@ export class CodexSession implements EngineSession {
     return this.options.askQuestions && this.askFlag
   }
   /** 用户自己的配置层（config.toml 等，不含命令行 -c）是否开了 Default 模式提问；读不到按没开算 */
-  private async userEnabledAsk(proc: CodexProcess): Promise<boolean> {
-    const result = await proc.request('config/read', { includeLayers: true }).catch(() => ({}))
+  private userEnabledAsk(result: Message): boolean {
     return array(object(result).layers).some(raw => {
       const layer = object(raw)
       return (
@@ -1277,7 +1367,7 @@ export class CodexSession implements EngineSession {
       model: this.settings.model ?? this.catalog?.currentModel ?? '',
       baseline: { ...this.totals },
       usageSeen: false,
-      activity: false,
+      cacheReported: true,
     }
     this.translator = new CodexTranslator(
       event => this.ctx.emit(event),
@@ -1424,16 +1514,8 @@ export class CodexSession implements EngineSession {
       // 模型不能看图：host 以为带上的图片被丢掉了，告诉用户
       if (seed && !sees) this.droppedImages(injected ? seedImageCount(seed) : (seed.fallbackImages?.length ?? 0))
       if (!this.active || this.active !== active || this.closed) return
-      const currentAdvisor = () =>
-        this.options.currentSubagentAdvisor ? this.options.currentSubagentAdvisor() : this.options.subagentAdvisor
-      const advisor = currentAdvisor()
-      const catalog = this.catalog?.models ?? []
-      const available = this.workerModels()
-      const follows = () =>
-        (this.options.currentSubagentFollowAdvisor?.() ?? this.options.subagentFollowAdvisor) === true
+      const advisor = this.currentAdvisor()
       const routeSupportsAdvice = this.dispatchRouteOk()
-      const evaluatorOk = this.evaluatorRouteOk()
-      const workerConfigured = advisor && hasConfiguredSubagent(advisor, available)
       // 指定的子智能体模型这条线路里没有：同一个会话说一次（docs/ui/codex-subagent-model.md §10）
       const skipped = this.subagentSkipped
       if (skipped && this.subagentNotice !== skipped) {
@@ -1458,15 +1540,18 @@ export class CodexSession implements EngineSession {
           const hooks = this.dispatchBridge
             ? await this.proc!.request('hooks/list', { threadId: this.threadId }, 2_000).catch(() => null)
             : null
-          if (!trustedDispatchHook(hooks)) issue = { kind: 'hooks' }
+          const dispatch = dispatchHookState(hooks, 'preToolUse')
+          const receipt = dispatchHookState(hooks, 'postToolUse')
+          if (dispatch !== 'ok') issue = { kind: 'hooks', hookPhase: 'dispatch', hookState: dispatch }
+          else if (receipt !== 'ok') issue = { kind: 'hooks', hookPhase: 'receipt', hookState: receipt }
         }
         if (this.active !== active || this.closed) return
         // 强制档也记下（设置卡看得到原因），再报错停下
-        if (issue && mode === 'force') {
+        if (issue && mode === 'force' && issue.hookPhase !== 'receipt') {
           this.agnes = { at: Date.now(), issue }
           this.emitFlags()
           throw new Error(
-            `Agnes 强制派遣没启动：${agnesIssueText(issue)}。到「设置 › Agnes」可以处理，或先切回「建议」档。`,
+            `Agnes 强制派遣没启动：${agnesIssueText(issue)}。到「设置 › 子智能体」可以处理，或先切回「建议」档。`,
           )
         }
         const replaced = this.dispatchReplaced
@@ -1483,8 +1568,20 @@ export class CodexSession implements EngineSession {
             },
           })
         // 「建议」档没用上不进对话（Codex 照常干活）：记成状态，界面在输入框旁和设置卡上显示（§11.5）
-        if (issue && JSON.stringify(issue) !== JSON.stringify(this.agnes?.issue ?? null))
-          log.warn('Agnes 派遣没用上', { threadId: this.threadId, reason: agnesIssueText(issue) })
+        if (issue && JSON.stringify(issue) !== JSON.stringify(this.agnes?.issue ?? null)) {
+          log.warn('Agnes 派遣状态异常', { threadId: this.threadId, reason: agnesIssueText(issue) })
+          if (issue.kind === 'hooks')
+            this.ctx.emit({
+              type: 'item_completed',
+              item: {
+                kind: 'notice',
+                id: `cx-agnes-${Date.now()}-${++this.noticeSeq}`,
+                level: 'warn',
+                text: `${agnesIssueText(issue)}。${issue.hookPhase === 'receipt' ? '本轮仍可使用 Agnes 派遣，但回执 Hook 不会向主模型确认实际分配的模型。' : '本轮继续使用 Codex 原生派遣，不应用 Agnes 建议。'}`,
+                detail: null,
+              },
+            })
+        }
         this.agnes = { at: Date.now(), issue }
         this.emitFlags()
       } else if (this.agnes) {
@@ -1493,161 +1590,6 @@ export class CodexSession implements EngineSession {
         this.emitFlags()
       }
       if (this.active !== active || this.closed) return
-      let evaluatorStatus = !advisor?.evaluator
-        ? '未选择评估模型'
-        : !evaluatorOk
-          ? '平台线路和自定义接口不用独立评估，按本机规则'
-          : !available.includes(advisor.evaluator)
-            ? '当前 Codex 目录找不到所选评估模型'
-            : attachments.length
-              ? '带附件的消息不发送给独立评估模型'
-              : !routeSupportsAdvice
-                ? '当前线路不支持独立评估'
-                : '评估未返回有效结果'
-      let advice: string | null = null
-      let recommendation: string | null = null
-      let sent = false
-      let attribution: AgnesAttribution | undefined
-      if (advisor && !advisor.dispatchMode && workerConfigured && text.trim() && !text.trimStart().startsWith('/')) {
-        const isCurrent = (latest: ReturnType<typeof currentAdvisor>) =>
-          !!latest &&
-          latest.evaluator === advisor.evaluator &&
-          latest.evaluatorPicksModel === advisor.evaluatorPicksModel &&
-          latest.models.length === advisor.models.length &&
-          latest.models.every((model, index) => model === advisor.models[index]) &&
-          (latest.extraModels?.length ?? 0) === (advisor.extraModels?.length ?? 0) &&
-          (latest.extraModels ?? []).every((model, index) => model === advisor.extraModels?.[index])
-        const localTier = localDifficulty(text, attachments.length > 0)
-        let estimate: Awaited<ReturnType<typeof evaluateAdvisor>> = null
-        const evaluate = this.options.evaluateSubagent
-        // Keep custom/platform prompts on their chosen route, and don't send attachments to the assessor.
-        if (
-          !attachments.length &&
-          evaluatorOk &&
-          advisor.evaluator &&
-          evaluate &&
-          available.includes(advisor.evaluator)
-        ) {
-          if (advisor.evaluatorPicksModel) await this.options.advisorPublicMetadata?.refresh()
-          if (this.active !== active || this.closed) return
-          if (isCurrent(currentAdvisor())) {
-            const abort = new AbortController()
-            active.advisorAbort = abort
-            try {
-              estimate = await evaluateAdvisor(
-                advisor.evaluator,
-                text,
-                evaluate,
-                advisor.evaluatorPicksModel
-                  ? advisorCandidates(
-                      advisor,
-                      available,
-                      this.options.modelDetails?.(),
-                      this.options.advisorPublicMetadata,
-                    )
-                  : [],
-                12_000,
-                abort.signal,
-                reason => {
-                  evaluatorStatus = ADVISOR_FAILURE_TEXT[reason]
-                },
-              )
-              if (estimate) evaluatorStatus = `已完成评估（${advisor.evaluator}）`
-            } finally {
-              delete active.advisorAbort
-            }
-          }
-        }
-        if (this.active !== active || this.closed) return
-        const latest = currentAdvisor()
-        if (latest) {
-          if (!isCurrent(latest)) {
-            estimate = null
-            evaluatorStatus = '评估期间设置已变更'
-          } else if (estimate?.model === null) {
-            evaluatorStatus += '，未推荐模型'
-          }
-          const follow = follows() && routeSupportsAdvice
-          if (follow || !follows()) {
-            recommendation = selectedAdvisorModel(estimate?.difficulty ?? localTier, latest, available, estimate?.model)
-          }
-          if (estimate && recommendation) attribution = { model: recommendation, marker: randomUUID() }
-          advice =
-            recommendation &&
-            subagentAdvice(
-              estimate?.difficulty ?? localTier,
-              latest,
-              available,
-              estimate?.model,
-              follow ? catalog : undefined,
-              attribution?.marker,
-            )
-        }
-      }
-      if (advice) {
-        try {
-          await this.proc!.request(
-            'thread/inject_items',
-            {
-              threadId: this.threadId,
-              items: [
-                {
-                  type: 'message',
-                  role: 'developer',
-                  content: [
-                    {
-                      type: 'input_text',
-                      text: `Applies only to the next user task; ignore for later turns. ${advice}`,
-                    },
-                  ],
-                },
-              ],
-            },
-            2_000,
-          )
-          sent = true
-          if (recommendation && this.active === active && !this.closed)
-            this.translator.setAgnesAttribution(attribution ?? { model: recommendation })
-        } catch {
-          // Unsupported native servers receive no advice rather than putting it into the user's message.
-        }
-        if (this.active !== active || this.closed) return
-      }
-      const follow = follows()
-      if (
-        !advisor?.dispatchMode &&
-        (follow || advisor?.evaluator) &&
-        text.trim() &&
-        !text.trimStart().startsWith('/')
-      ) {
-        const reason = !currentAdvisor()
-          ? '未开启 Agnes'
-          : !workerConfigured
-            ? '没有已配置且在当前目录中可用的候选模型'
-            : follow && !routeSupportsAdvice
-              ? '当前线路不支持 Agnes 跟随'
-              : !recommendation
-                ? `${evaluatorStatus}；本轮没有推荐模型`
-                : !sent
-                  ? `建议 ${recommendation} 未能交给主模型`
-                  : null
-        const fallback = reason !== null || !attribution
-        const status = reason
-          ? `已回退至 Codex 常规派遣（未发送 Agnes 建议）。原因：${reason}`
-          : !attribution
-            ? `已回退至本地规则。原因：${evaluatorStatus}；建议 ${recommendation}，已交给主模型，尚未确认采用`
-            : `${evaluatorStatus}；评估建议 ${recommendation}，已交给主模型，尚未确认采用`
-        this.ctx.emit({
-          type: 'item_completed',
-          item: {
-            kind: 'notice',
-            id: `cx-agnes-${Date.now()}-${++this.noticeSeq}`,
-            level: fallback ? 'warn' : 'info',
-            text: `Agnes：${status}`,
-            detail: null,
-          },
-        })
-      }
       const collab = this.collaboration()
       const tier = this.serviceTier()
       log.info('Codex 这一轮的服务档位', {
@@ -1675,7 +1617,7 @@ export class CodexSession implements EngineSession {
       collab.commit()
       const turnId = string(object(result.turn).id)
       if (this.active === active) this.nativeTurnId = turnId || this.nativeTurnId
-      else if (turnId) {
+      else if (turnId && !(this.closed && this.procSharedHost)) {
         // 开轮途中已经停止（本地已结束），原生那一轮可能仍在执行：补发中断，并丢弃它之后的事件
         this.markFinished(turnId)
         this.proc?.request('turn/interrupt', { threadId: this.threadId, turnId }).catch(() => {})
@@ -2122,7 +2064,12 @@ export class CodexSession implements EngineSession {
       )
     } else if (method === 'item/started' || method === 'item/completed') {
       const item = object(params.item)
-      if (item.type === 'userMessage') {
+      if (item.type === 'mcpToolCall' && item.server === TODO_SERVER && item.tool === TODO_TOOL) {
+        if (method === 'item/completed' && item.status === 'completed' && object(item.result).isError !== true) {
+          this.clearRetry()
+          this.translator.plan({ turnId: eventTurn, plan: object(item.arguments).plan })
+        }
+      } else if (item.type === 'userMessage') {
         const id = string(item.clientId || item.clientUserMessageId),
           pending = this.guidance.get(id)
         if (pending) {
@@ -2130,7 +2077,6 @@ export class CodexSession implements EngineSession {
           if (pending.accepted) this.consume(id)
         }
       } else {
-        this.active.activity = true
         this.clearRetry()
         if (method === 'item/started' && (item.type === 'reasoning' || item.type === 'agentMessage')) this.startGen()
         this.translator.item(item, method === 'item/completed')
@@ -2153,23 +2099,34 @@ export class CodexSession implements EngineSession {
       if (/interrupting the turn/i.test(string(params.message))) this.reviewStopped = true
     } else if (method === 'turn/plan/updated') this.translator.plan(params)
     else if (method === 'thread/tokenUsage/updated') {
+      // A resume/attach snapshot may be emitted while this local turn is
+      // waiting for its native turn ID. It is not usage of the local turn.
+      if (!eventTurn || eventTurn !== this.nativeTurnId) return
       const usage = object(params.tokenUsage)
-      this.totals = tokenCounts(usage.total)
-      this.last = tokenCounts(usage.last)
+      const total = tokenCounts(usage.total)
+      const last = tokenCounts(usage.last)
+      if (!hasUsageCounts(usage.total) || !hasUsageCounts(usage.last)) return
+      if (
+        this.active.usageSeen &&
+        (total.total < this.totals.total ||
+          Object.keys(total).every(key => total[key as keyof typeof total] === this.totals[key as keyof typeof total]))
+      )
+        return
+      this.totals = total
+      this.last = last
+      this.active.cacheReported &&= total.cacheReported && last.cacheReported
       if (this.gen.running) {
         this.gen.update(this.active.model || 'Codex', this.last.output)
         this.gen.flush()
       }
       this.translator.usage(this.last.total)
-      if (!this.active.activity) {
-        this.active.baseline = { ...this.totals }
-        this.active.usageSeen = true
-      } else if (!this.active.usageSeen) {
+      if (!this.active.usageSeen) {
         for (const key of ['input', 'cacheRead', 'cacheWrite', 'output', 'total'] as const)
           this.active.baseline[key] = Math.max(0, this.totals[key] - this.last[key])
         this.active.usageSeen = true
       }
       const window = typeof usage.modelContextWindow === 'number' ? usage.modelContextWindow : null
+      this.reportLiveUsage()
       this.contextWindow = window
       if (window && !this.windowOverridden && this.active.model)
         this.options.knownWindows?.set(this.active.model, window)
@@ -2191,8 +2148,8 @@ export class CodexSession implements EngineSession {
           model: this.active.model,
           used: this.last.total,
           window,
-          input: this.last.input,
-          cacheRead: this.last.cacheRead,
+          input: this.last.cacheReported ? this.last.input : null,
+          cacheRead: this.last.cacheReported ? this.last.cacheRead : null,
           cacheWrite: this.last.cacheWrite,
           output: this.last.output,
           observedAt: Date.now(),
@@ -2225,7 +2182,10 @@ export class CodexSession implements EngineSession {
       const notice = codexRerouteNotice(params)
       if (!notice) return
       // 之后的用量、上下文窗口都记在实际用的模型上
-      this.active.model = string(params.toModel)
+      const from = string(params.fromModel) || null
+      const to = string(params.toModel)
+      const at = Date.now()
+      this.active.model = to
       this.ctx.emit({
         type: 'item_completed',
         item: {
@@ -2234,6 +2194,7 @@ export class CodexSession implements EngineSession {
           level: 'warn',
           text: notice.text,
           detail: notice.detail,
+          modelReroute: { from, to, at, turnId: this.active.id },
         },
       })
     } else if (method === 'error' || method === 'warning') {
@@ -2438,7 +2399,6 @@ export class CodexSession implements EngineSession {
     this.adopting = null
     if (this.nativeTurnId) this.markFinished(this.nativeTurnId)
     this.active = null
-    active.advisorAbort?.abort()
     this.dispatchAbort.abort()
     this.dispatchAbort = new AbortController()
     this.translator.setAgnesAttribution(undefined)
@@ -2497,26 +2457,16 @@ export class CodexSession implements EngineSession {
       this.ctx.emit({ type: 'input_ack', id, state: 'uncertain', mode: 'guidance' })
     this.guidance.clear()
     this.earlyConsumed.clear()
-    const difference = (key: 'input' | 'cacheRead' | 'cacheWrite' | 'output'): number =>
-      Math.max(0, this.totals[key] - active.baseline[key])
-    const models: Record<string, ModelTurnUsage> = {
-      [active.model || 'Codex']: {
-        input: difference('input'),
-        cacheRead: difference('cacheRead'),
-        cacheWrite: difference('cacheWrite'),
-        output: difference('output'),
-        costUsd: null,
-      },
-    }
-    mergeModelUsage(models, this.childModels)
+    const usage = this.observedUsage(active)
     this.childModels = {}
-    this.gen.apply(models, active.started)
+    this.childCacheReported = true
+    this.gen.apply(usage.models, active.started)
     this.ctx.emit({
       type: 'turn_completed',
       turnId: active.id,
       outcome,
       error,
-      usage: { durationMs: Date.now() - active.started, models },
+      ...(Object.keys(usage.models).length ? { usage } : {}),
     })
     this.nativeTurnId = null
     const waiters = this.turnWaiters
@@ -2531,12 +2481,53 @@ export class CodexSession implements EngineSession {
    * 子智能体线程报的累计用量：多出来的按它的模型记下。第一次见到时只算最近这次请求（之前的是别的进程算过的），
    * 还没动静就报的是恢复时补报的历史，一点不算
    */
+  private observedUsage(active: NonNullable<CodexSession['active']>): TurnUsage {
+    const difference = (key: 'input' | 'cacheRead' | 'cacheWrite' | 'output'): number =>
+      Math.max(0, this.totals[key] - active.baseline[key])
+    const model = active.model || 'Codex'
+    const main = {
+      input: difference('input'),
+      cacheRead: difference('cacheRead'),
+      cacheWrite: difference('cacheWrite'),
+      output: difference('output'),
+      costUsd: null,
+    }
+    const models: Record<string, ModelTurnUsage> = active.usageSeen ? { [model]: main } : {}
+    const cache = (values: ModelTurnUsage[], reported: boolean) => {
+      const input = values.reduce((sum, m) => sum + m.input + m.cacheRead + m.cacheWrite, 0)
+      return { input, read: reported ? values.reduce((sum, m) => sum + m.cacheRead, 0) : null }
+    }
+    const children = Object.values(this.childModels)
+    const codexCache = {
+      main: cache([main], active.usageSeen && active.cacheReported),
+      ...(children.length ? { agents: cache(children, this.childCacheReported) } : {}),
+    }
+    mergeModelUsage(models, this.childModels)
+    return { durationMs: Date.now() - active.started, models, codexCache }
+  }
+
+  private reportLiveUsage(): void {
+    const active = this.active
+    if (!active) return
+    const usage = this.observedUsage(active)
+    if (!Object.keys(usage.models).length) return
+    this.gen.apply(usage.models, active.started, false)
+    this.ctx.emit({ type: 'live_turn_usage', turnId: active.id, usage })
+  }
+
   private childUsage(threadId: string, params: Message): void {
     const usage = object(params.tokenUsage)
     const total = tokenCounts(usage.total)
+    if (!hasUsageCounts(usage.total)) return
     const seen = this.childTotals.get(threadId)
+    // Replayed or older cumulative snapshots must not move the high-water mark backwards.
+    if (seen && total.total <= seen.total) return
     this.childTotals.set(threadId, total)
-    const last = seen ? null : this.childActive.has(threadId) ? tokenCounts(usage.last) : tokenCounts({})
+    const last = seen
+      ? null
+      : this.active && this.childActive.has(threadId) && hasUsageCounts(usage.last)
+        ? tokenCounts(usage.last)
+        : tokenCounts({})
     const counts = {
       input: Math.max(0, last ? last.input : total.input - seen!.input),
       cacheRead: Math.max(0, last ? last.cacheRead : total.cacheRead - seen!.cacheRead),
@@ -2544,12 +2535,14 @@ export class CodexSession implements EngineSession {
       output: Math.max(0, last ? last.output : total.output - seen!.output),
     }
     if (!counts.input && !counts.cacheRead && !counts.cacheWrite && !counts.output) return
+    this.childCacheReported &&= total.cacheReported && (last ?? seen)?.cacheReported === true
     const model =
       this.agents.get(threadId)?.model ||
       (this.subagentSkipped ? null : effectiveSubagent(this.ctx.record().subagent, this.options).model) ||
       this.active?.model ||
       'Codex'
     addModelUsage(this.childModels, model, counts, null)
+    this.reportLiveUsage()
   }
 
   /**
@@ -2858,7 +2851,9 @@ export class CodexSession implements EngineSession {
       if (this.mcpTimer) clearTimeout(this.mcpTimer)
       this.mcpReporter.dispose()
       this.own(null)
-      await this.interrupt()
+      // A shared daemon may be running work from the phone. Disconnecting is not an interrupt.
+      if (!this.procSharedHost) await this.interrupt()
+      else this.finish('interrupted', null)
       await this.proc?.close(opts.quick ? QUICK_CLOSE_MS : undefined)
     })()
     if (thread) {
@@ -2889,8 +2884,12 @@ export function agnesIssueText(issue: AgnesIssue): string {
   switch (issue.kind) {
     case 'foreign':
       return `Codex 里的 Agnes 组件登记指向 ${issue.location ?? '别处'}，不是像素星空自带的`
-    case 'hooks':
-      return 'Agnes 的钩子还没被信任，在 Codex 里运行 /hooks 把它标为信任后重新打开会话'
+    case 'hooks': {
+      const label = issue.hookPhase === 'receipt' ? 'Agnes 回执 Hook' : 'Agnes 派遣 Hook'
+      if (issue.hookState === 'unavailable') return label + '状态暂时无法核验，请重试或重新打开会话'
+      const state = { modified: '已变更，需要重新批准', untrusted: '尚未批准', disabled: '已停用', missing: '未加载' }
+      return label + ' ' + state[issue.hookState ?? 'untrusted'] + '，请在 Codex 中运行 /hooks 检查，再重新打开会话'
+    }
     case 'settings':
       return '设置改过了，重新打开这个会话后生效'
     case 'route':

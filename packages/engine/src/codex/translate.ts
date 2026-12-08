@@ -1,11 +1,67 @@
+import type { DispatchReceipt } from './agnes-dispatch'
 import { stripAgnesTag, type AgnesAttribution } from './agnes-attribution'
 import { plainCodexMcpName } from '../mcp'
-import type { AgentRun, EngineEvent, FileChange, Item, ItemReview, ItemStatus, Question } from '@pixelsky/protocol'
+import { EFFORTS } from '@pixelsky/protocol'
+import type {
+  AgentRun,
+  EngineEvent,
+  FileChange,
+  Item,
+  ItemReview,
+  ItemStatus,
+  MemoryCitationEntry,
+  Question,
+} from '@pixelsky/protocol'
 import { array, object, string, number, type Message } from './process'
 import { diffAdded } from '../diff'
 import { MAX_OUTPUT, clip } from '../output'
 import { codexCommandParts } from './command'
+import { codexTodoSteps } from './todo'
 import { codexGeneratedImage, codexGenerationFailure, codexViewedImage } from './images'
+
+function codexMemoryCitations(value: unknown): MemoryCitationEntry[] {
+  return array(object(value).entries).flatMap(raw => {
+    const { path, lineStart, lineEnd, note } = object(raw)
+    if (
+      typeof path !== 'string' ||
+      !path.trim() ||
+      typeof note !== 'string' ||
+      typeof lineStart !== 'number' ||
+      !Number.isInteger(lineStart) ||
+      lineStart < 0 ||
+      typeof lineEnd !== 'number' ||
+      !Number.isInteger(lineEnd) ||
+      lineEnd < lineStart ||
+      lineEnd > 0xffffffff
+    )
+      return []
+    return [{ path, lineStart, lineEnd, note }]
+  })
+}
+
+function codexMemoryAction(server: string, tool: string): 'read' | 'write' | undefined {
+  switch (server) {
+    case 'magpie_memory':
+    case 'magpie-memory':
+      if (['memory_context', 'memory_search'].includes(tool)) return 'read'
+      if (['memory_save', 'memory_forget'].includes(tool)) return 'write'
+      break
+    case 'memory':
+      if (['open_nodes', 'read_graph', 'search_nodes'].includes(tool)) return 'read'
+      if (
+        [
+          'add_observations',
+          'create_entities',
+          'create_relations',
+          'delete_entities',
+          'delete_observations',
+          'delete_relations',
+        ].includes(tool)
+      )
+        return 'write'
+      break
+  }
+}
 
 export function codexChanges(value: unknown): FileChange[] {
   return array(value)
@@ -116,23 +172,54 @@ export class CodexTranslator {
     private readonly cwd?: string,
     /** 关闭「允许中途向我提问」时不挂结构化 questions，只保留普通正文 */
     private readonly askQuestions = true,
+    private readonly dispatchInput?: (threadId: string) => string,
   ) {}
   private agnes?: AgnesAttribution
+  private readonly dispatchSuggestions = new Map<string, string>()
   private readonly dispatchMarkers = new Map<string, string>()
   private readonly agnesChildren = new Set<string>()
   private readonly taggedChildren = new Map<string, string>()
   private readonly observedChildTasks = new Set<string>()
+  private readonly dispatchReads = new Map<string, number>()
 
   setAgnesAttribution(attribution: AgnesAttribution | undefined): void {
     this.agnes = attribution
     this.dispatchMarkers.clear()
+    this.dispatchSuggestions.clear()
     this.agnesChildren.clear()
     this.taggedChildren.clear()
     this.observedChildTasks.clear()
+    this.dispatchReads.clear()
+  }
+
+  registerAgnesSuggestion(toolUseId: string, model: string): void {
+    this.dispatchSuggestions.set(toolUseId, model)
+  }
+
+  private dispatchSuggestionSource(toolUseId: string, actual: string): AgentRun['modelSource'] {
+    const suggested = this.dispatchSuggestions.get(toolUseId)
+    if (!suggested || !actual) return
+    return suggested === actual ? 'agnes-match' : 'agnes-unadopted'
   }
 
   registerAgnesDispatch(marker: string, model: string): void {
     this.dispatchMarkers.set(marker, model)
+  }
+
+  dispatchReceipt(toolUseId: string): DispatchReceipt | null {
+    const agent = [...this.agents.values()].find(agent => agent.toolUseId === 'cx-' + toolUseId)
+    if (!agent?.model) return null
+    // The native spawn event reports the child model, not the requested model.
+    if (!this.agnesChildren.has(agent.id)) return null
+    const source =
+      agent.modelSource === 'agnes'
+        ? 'agnes'
+        : agent.modelSource === 'agnes-match'
+          ? 'suggestion-match'
+          : agent.modelSource === 'agnes-unadopted'
+            ? 'suggestion-not-used'
+            : 'codex'
+    return { agent: agent.label, model: agent.model, effort: agent.effort ?? null, source }
   }
 
   private agnesMarker(text: string): string | undefined {
@@ -162,12 +249,26 @@ export class CodexTranslator {
     this.observedChildTasks.add(threadId)
     const marker = this.agnesMarker(text)
     if (!marker || (marker !== this.agnes?.marker && !this.dispatchMarkers.has(marker))) return
+    this.attachAgnesMarker(threadId, marker)
+  }
+
+  private attachAgnesMarker(threadId: string, marker: string): void {
     const agent = this.agents.get(threadId)
     if (agent?.model && this.agnesChildren.has(threadId)) {
       if (!this.confirmAgnes(marker, agent.model) || agent.modelSource === 'agnes') return
       this.agents.set(threadId, { ...agent, modelSource: 'agnes' })
       this.emitRuns()
     } else if (this.taggedChildren.size < 64) this.taggedChildren.set(threadId, marker)
+  }
+
+  private readAgnesMarker(threadId: string): void {
+    if (!this.dispatchInput || !this.dispatchMarkers.size || !this.agnesChildren.has(threadId)) return
+    if (this.agents.get(threadId)?.modelSource === 'agnes') return
+    const tries = this.dispatchReads.get(threadId) ?? 0
+    if (tries >= 2) return
+    this.dispatchReads.set(threadId, tries + 1)
+    const marker = this.agnesMarker(this.dispatchInput(threadId))
+    if (marker && this.dispatchMarkers.has(marker)) this.attachAgnesMarker(threadId, marker)
   }
 
   /** timed：是否算思考用时。冷读的历史（子智能体记录）一次性全倒进来，算出来都是 0，不算，界面按没有用时显示 */
@@ -186,12 +287,15 @@ export class CodexTranslator {
     if (type === 'agentMessage' || type === 'plan') {
       const parsed = type === 'agentMessage' && this.askQuestions ? codexAsyncQuestions(raw.questions) : []
       const questions = parsed.length ? parsed : prior?.kind === 'assistant' ? prior.questions : undefined
+      const cited = type === 'agentMessage' ? codexMemoryCitations(raw.memoryCitation) : []
+      const memoryCitations = cited.length ? cited : prior?.kind === 'assistant' ? prior.memoryCitations : undefined
       item = {
         kind: 'assistant',
         id,
         text: string(raw.text) || (prior?.kind === 'assistant' ? prior.text : ''),
         status,
         ...(questions?.length ? { questions } : {}),
+        ...(memoryCitations?.length ? { memoryCitations } : {}),
       }
     } else if (type === 'reasoning') {
       if (!this.reasoningStart.has(id)) this.reasoningStart.set(id, since)
@@ -255,6 +359,9 @@ export class CodexTranslator {
         ...(images.length ? { images } : {}),
       }
     } else if (type !== 'userMessage') {
+      const mcpServer = type === 'mcpToolCall' ? plainCodexMcpName(string(raw.server)) : ''
+      const toolName = string(raw.tool)
+      const memoryAction = codexMemoryAction(mcpServer, toolName)
       const tool =
         type === 'mcpToolCall'
           ? 'mcp'
@@ -274,12 +381,7 @@ export class CodexTranslator {
         kind: 'tool',
         id,
         tool,
-        name:
-          type === 'mcpToolCall'
-            ? `${plainCodexMcpName(string(raw.server))} / ${string(raw.tool)}`
-            : spawns
-              ? 'spawn_agent'
-              : type,
+        name: type === 'mcpToolCall' ? `${mcpServer} / ${toolName}` : spawns ? 'spawn_agent' : type,
         title:
           (spawns ? stripAgnesTag(string(raw.prompt)) : string(raw.command || raw.query || raw.prompt || raw.path)) ||
           string(raw.tool || raw.name) ||
@@ -289,6 +391,7 @@ export class CodexTranslator {
         ),
         status,
         ...(image ? { images: [image] } : {}),
+        ...(memoryAction ? { memoryAction } : {}),
       }
     }
     if (!item) return
@@ -306,7 +409,9 @@ export class CodexTranslator {
         const source =
           marker && this.confirmAgnes(marker, actual)
             ? 'agnes'
-            : (priorAgent?.modelSource ?? (matching ? 'agnes-match' : undefined))
+            : ((spawns ? this.dispatchSuggestionSource(string(raw.id), actual) : undefined) ??
+              priorAgent?.modelSource ??
+              (matching ? 'agnes-match' : undefined))
         this.agents.set(agentId, {
           id: agentId,
           label: agentId.slice(0, 8),
@@ -373,6 +478,13 @@ export class CodexTranslator {
       this.emit({ type: complete ? 'item_completed' : 'item_started', item })
     }
     const model = string(raw.model) || prior?.model || ''
+    const reportedEffort = raw.reasoningEffort ?? raw.reasoning_effort
+    const effort =
+      reportedEffort === 'none'
+        ? null
+        : reportedEffort === 'minimal'
+          ? reportedEffort
+          : (EFFORTS.find(value => value === reportedEffort) ?? prior?.effort)
     const actual = string(raw.model)
     const eligible = kind === 'started' && raw.status !== 'failed' && !!actual
     if (eligible) this.agnesChildren.add(agentId)
@@ -382,12 +494,15 @@ export class CodexTranslator {
     const source =
       marker && this.confirmAgnes(marker, actual)
         ? 'agnes'
-        : (prior?.modelSource ?? (matching ? 'agnes-match' : undefined))
+        : ((eligible ? this.dispatchSuggestionSource(string(raw.id), actual) : undefined) ??
+          prior?.modelSource ??
+          (matching ? 'agnes-match' : undefined))
     this.agents.set(agentId, {
       id: agentId,
       label,
       type: 'Codex',
       model,
+      ...(effort !== undefined ? { effort } : {}),
       ...(source ? { modelSource: source } : {}),
       state: done ? 'completed' : 'running',
       startedAt,
@@ -400,10 +515,12 @@ export class CodexTranslator {
       toolUseId,
     })
     this.emitRuns()
+    if (eligible && complete) this.readAgnesMarker(agentId)
   }
   /** 子智能体线程自己的事件：只算工具次数和 token，不进主对话 */
   child(threadId: string, method: string, params: Message): void {
     this.observeAgnesChild(threadId, method, params)
+    if (method === 'item/completed' || method === 'thread/tokenUsage/updated') this.readAgnesMarker(threadId)
     const agent = this.agents.get(threadId)
     if (!agent) return
     let next = agent
@@ -411,8 +528,10 @@ export class CodexTranslator {
       const type = string(object(params.item).type)
       if (!/^(agentMessage|plan|reasoning|userMessage|contextCompaction)$/.test(type))
         next = { ...agent, toolCalls: agent.toolCalls + 1 }
-    } else if (method === 'thread/tokenUsage/updated')
-      next = { ...agent, tokens: tokenCounts(object(params.tokenUsage).total).total }
+    } else if (method === 'thread/tokenUsage/updated') {
+      const tokens = tokenCounts(object(params.tokenUsage).total).total
+      if (tokens > agent.tokens) next = { ...agent, tokens }
+    }
     if (next === agent) return
     this.agents.set(threadId, next)
     this.emitRuns()
@@ -463,24 +582,11 @@ export class CodexTranslator {
     const id = 'cx-plan-' + string(params.turnId)
     this.lastAt = Date.now()
     const prev = this.items.get(id)
-    const item: Extract<Item, { kind: 'todo' }> = {
-      kind: 'todo',
-      id,
-      steps: array(params.plan).map(v => {
-        const p = object(v)
-        return {
-          text: string(p.step),
-          status: p.status === 'completed' ? 'completed' : p.status === 'inProgress' ? 'in_progress' : 'pending',
-        }
-      }),
-      status: 'running',
-    }
+    const steps = codexTodoSteps(params.plan)
+    if (prev?.kind === 'todo' && JSON.stringify(prev.steps) === JSON.stringify(steps)) return
+    const item: Extract<Item, { kind: 'todo' }> = { kind: 'todo', id, steps, status: 'running' }
     // 同一轮清单真的变了才算一次更新（和 Claude 合成一行时的「更新 N 次」一样）
-    if (prev?.kind === 'todo') {
-      const same = JSON.stringify(prev.steps) === JSON.stringify(item.steps)
-      const updates = same ? prev.updates : (prev.updates ?? 1) + 1
-      if (updates) item.updates = updates
-    }
+    if (prev?.kind === 'todo') item.updates = (prev.updates ?? 1) + 1
     this.items.set(id, item)
     this.emit({ type: 'item_completed', item })
   }
@@ -525,6 +631,7 @@ export function tokenCounts(raw: unknown): {
   cacheWrite: number
   output: number
   total: number
+  cacheReported: boolean
 } {
   const value = object(raw),
     cacheRead = number(value.cachedInputTokens),
@@ -535,5 +642,9 @@ export function tokenCounts(raw: unknown): {
     cacheWrite,
     output: number(value.outputTokens),
     total: number(value.totalTokens),
+    cacheReported:
+      typeof value.cachedInputTokens === 'number' &&
+      Number.isFinite(value.cachedInputTokens) &&
+      value.cachedInputTokens >= 0,
   }
 }

@@ -65,7 +65,7 @@ describe('Dot through EngineHost', () => {
           request_id: body.request_id,
           account_user_id: 'human',
           created_at: '2026-11-17T00:00:00Z',
-          content: { text: 'hello' },
+          content: { text: 'hello', attachments: [{ type: 'file', file_id: 'file-uploaded' }] },
         })
       }
       if (path.endsWith('/messages'))

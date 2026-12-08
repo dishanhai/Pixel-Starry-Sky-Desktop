@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { dotQuickSettingsActions } from './DotQuickSettings'
+vi.mock('./DotQuotaPanel', () => ({ DotQuotaPanel: () => null }))
 
 describe('Dot Quick Settings', () => {
   it('exposes only opening ChatGPT web and refreshing status, and disables concurrent refresh', () => {

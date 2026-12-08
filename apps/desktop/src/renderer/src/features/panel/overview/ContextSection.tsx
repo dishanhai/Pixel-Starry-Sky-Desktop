@@ -1,32 +1,27 @@
-// 概况 › 上下文（「状态」里的一格）：比例、离自动压缩还有多少；点开是用量、三段条（已用 / 空闲 / 自动压缩预留）、各类占用
-// （标签 + 单色条 + 数字 + 占窗口：现有图表色在色盲校验下分不清，不做多色堆叠条），压缩和明细
+// 当前会话的上下文预算，使用已有请求事件与引擎诊断。
 import { useState, type ReactNode } from 'react'
 import { Gauge } from 'lucide-react'
-import type { ContextWindow } from '@pixelsky/protocol'
+import type { ContextDetail, ContextWindow } from '@pixelsky/protocol'
 import { cn } from '@/ui'
 import { isDemo } from '@/data'
 import { useI18n } from '@/i18n/I18nProvider'
 import { tr, translateMessage } from '@/i18n/core'
 import { bridge, useEngineState } from '@/features/engine'
-import { compactBlock, contextNumber, contextPercentage } from '@/features/session/contextData'
+import {
+  compactBlock,
+  contextLabel,
+  contextNumber,
+  contextPercentage,
+  contextSegments,
+} from '@/features/session/contextData'
 import { requestContextDetails } from '@/features/session/contextFocus'
 import { agoText } from '@/features/session/live/agentActivity'
 import { percentText, type QuotaLevel } from '@/features/session/quota/quotaModel'
 import { useMinuteNow } from '@/features/session/quota/quotaStore'
-import { contextLevel, contextRows, contextSplit, type ContextSplit } from './overviewModel'
+import { contextLevel, contextSplit, type ContextSplit } from './overviewModel'
 import { useHasComposer, useSessionContext } from './overviewData'
 import type { SectionProps } from './OverviewPanel'
-import {
-  Meter,
-  NOTE,
-  Pill,
-  SECTION_LINKS,
-  SectionLink,
-  StatusTile,
-  SUB_LABEL,
-  type PillTone,
-  type Tone,
-} from './Section'
+import { NOTE, Pill, SECTION_LINKS, SectionLink, Section, type PillTone, type Tone } from './Section'
 
 /** 空闲少于窗口的这一比例：快自动压缩了，说明变橙 */
 const SOON = 0.05
@@ -36,50 +31,49 @@ export const LEVEL_TONE: Record<QuotaLevel, Tone | undefined> = { normal: undefi
 export function ContextSection({ sessionId, active }: SectionProps) {
   useI18n()
   const context = useSessionContext(sessionId, active)
+  if (!active) return null
   const percent = contextPercentage(context)
   const split = context && contextSplit(context)
-  if (!context || percent === null || !split) return null
-  const level = contextLevel(percent)
-  const soon = split.buffer > 0 && split.free < split.window * SOON
+  const level = percent === null ? 'normal' : contextLevel(percent)
+  const summary =
+    percent === null || !split
+      ? tr('overview.ctxUnreported')
+      : percentText(percent) + ' · ' + contextNumber(split.used) + ' / ' + contextNumber(split.window)
   return (
-    <StatusTile
+    <Section
       id="context"
       icon={Gauge}
-      title={tr('session.ContextWindowButton.context2')}
-      value={percentText(percent)}
+      title={tr('overview.ctxBackground')}
+      summary={summary}
+      right={summary}
       tone={LEVEL_TONE[level]}
-      visual={<ContextBar split={split} level={level} thin />}
-      subTone={soon ? 'warn' : undefined}
-      sub={
-        context.compacting
-          ? tr('session.ContextWindowButton.compacting')
-          : split.buffer > 0
-            ? tr(soon ? 'overview.ctxCompactSoon' : 'overview.ctxToCompact', { n: contextNumber(split.free) })
-            : `${contextNumber(split.used)} / ${contextNumber(split.window)}`
-      }
     >
-      <ContextBody key={sessionId} sessionId={sessionId} context={context} split={split} level={level} />
-    </StatusTile>
+      {context && split ? (
+        <ContextBody key={sessionId} sessionId={sessionId} context={context} split={split} level={level} />
+      ) : (
+        <p className={NOTE}>{tr('overview.ctxUnreported')}</p>
+      )}
+    </Section>
   )
 }
 
 const FILL: Record<QuotaLevel, string> = { normal: 'bg-accent', warn: 'bg-warn', full: 'bg-danger' }
 
 /** 三段条：已用（按比例变色）、空闲（灰）、自动压缩预留（斜纹，靠右） */
-function ContextBar({ split, level, thin }: { split: ContextSplit; level: QuotaLevel; thin?: boolean }) {
+function ContextBar({ split, level }: { split: ContextSplit; level: QuotaLevel }) {
   const used = (split.used / split.window) * 100
   return (
     <div
       role="progressbar"
       aria-label={tr('session.ContextWindowButton.contextUsage')}
-      aria-valuenow={Math.round(used)}
+      aria-valuenow={Math.min(100, Math.round(used))}
       aria-valuemin={0}
       aria-valuemax={100}
-      className={cn('relative overflow-hidden rounded-full bg-ov-track', thin ? 'mt-[3px] h-1' : 'h-2')}
+      className="relative h-1.5 overflow-hidden rounded-full bg-ov-track"
     >
       <i
         className={cn('absolute inset-y-0 left-0 rounded-full', FILL[level])}
-        style={{ width: `${Math.max(used, 2)}%` }}
+        style={{ width: `${Math.min(used, 100)}%` }}
       />
       {split.buffer > 0 && (
         <i
@@ -171,8 +165,17 @@ function ContextBody({
   const now = useMinuteNow()
   const hasComposer = useHasComposer(sessionId)
   const compact = useCompactAction(sessionId, level === 'full' ? 'primary' : 'default')
-  const rows = contextRows(context)
-  const largest = Math.max(...rows.map(r => r.tokens))
+  const diagnostic = context.diagnostic
+  const rows = diagnostic ? contextOverviewRows(context) : []
+  const chartRows = rows.filter(row => row.kind === 'used')
+  const chartTotal = chartRows.reduce((sum, row) => sum + row.tokens, 0)
+  const soon = split.buffer > 0 && split.free < split.window * SOON
+  const showBreakdown =
+    !context.diagnosticStale &&
+    !context.stale &&
+    chartRows.length > 0 &&
+    chartTotal <= split.used &&
+    split.used <= split.window
   const observed = context.diagnostic?.observedAt ?? context.observedAt
   return (
     <>
@@ -185,49 +188,63 @@ function ContextBody({
           <span className="ml-auto shrink-0 text-label text-fg-faint">{agoText(Math.max(0, now - observed))}</span>
         )}
       </div>
-      <ContextBar split={split} level={level} />
-      <div className="mt-1.5 mb-0.5 flex flex-wrap gap-x-3 gap-y-[3px] text-label text-fg-muted tabular-nums">
-        <span>
-          <i className={cn('mr-1 inline-block size-2 rounded-[3px] align-[-1px]', FILL[level])} />
-          {tr('overview.ctxUsed', { n: contextNumber(split.used) })}
-        </span>
-        <span>
-          <i className="mr-1 inline-block size-2 rounded-[3px] bg-ov-track align-[-1px]" />
-          {tr('overview.ctxFree', { n: contextNumber(split.free) })}
-        </span>
-        {split.buffer > 0 && (
-          <span>
-            <i className="ov-hatch mr-1 inline-block size-2 rounded-[3px] align-[-1px]" />
-            {tr('overview.ctxBuffer', { n: contextNumber(split.buffer) })}
-          </span>
-        )}
-      </div>
-      {context.compacting && <p className={NOTE}>{tr('session.ContextWindowButton.compacting')}</p>}
-      {rows.length > 0 && (
-        <>
-          <div className={SUB_LABEL}>
-            {tr('overview.ctxCategories')}
-            <span className="ml-auto">{tr('overview.ctxShare')}</span>
-          </div>
-          {/* 一个网格：名称列按最长的那个定宽（英文名长，不再截断），条、数字、占比对齐 */}
-          <div className="grid grid-cols-[minmax(0,max-content)_minmax(20px,1fr)_auto_auto] items-center gap-x-2 gap-y-1 text-fg-secondary">
-            {rows.map(row => (
-              <div key={row.name} className="contents">
-                <span title={row.name} className="truncate">
-                  {row.name}
-                </span>
-                <Meter percent={(row.tokens / largest) * 100} muted />
-                <span className="text-right text-fg-muted tabular-nums">{contextNumber(row.tokens)}</span>
-                <span className="min-w-[26px] text-right text-label text-fg-faint tabular-nums">
-                  {percentText((row.tokens / split.window) * 100)}
-                </span>
-              </div>
-            ))}
-          </div>
-        </>
+      {showBreakdown ? (
+        <div
+          role="progressbar"
+          aria-label={tr('session.ContextWindowButton.contextUsage')}
+          aria-valuenow={Math.min(100, Math.round((split.used / split.window) * 100))}
+          className="flex h-1.5 overflow-hidden rounded-full bg-ov-track"
+        >
+          {chartRows.map(row => (
+            <span
+              key={row.key}
+              title={row.name}
+              className={cn('shrink-0', row.color)}
+              style={{ width: `${(row.tokens / split.window) * 100}%` }}
+            />
+          ))}
+          <span className={FILL[level]} style={{ width: `${((split.used - chartTotal) / split.window) * 100}%` }} />
+          <span className="flex-1" />
+          {!!split.buffer && (
+            <span className="ov-hatch shrink-0" style={{ width: `${(split.buffer / split.window) * 100}%` }} />
+          )}
+        </div>
+      ) : (
+        <ContextBar split={split} level={level} />
       )}
-      {split.deferred > 0 && <p className={NOTE}>{tr('overview.ctxDeferred', { n: contextNumber(split.deferred) })}</p>}
-      {context.diagnostic && context.diagnosticStale && <p className={NOTE}>{tr('overview.contextStale')}</p>}
+      {context.compacting ? (
+        <p className={NOTE}>{tr('session.ContextWindowButton.compacting')}</p>
+      ) : soon ? (
+        <p className={cn(NOTE, 'text-warn-fg')}>{tr('overview.ctxCompactSoon', { n: contextNumber(split.free) })}</p>
+      ) : null}
+      <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-1 tabular-nums">
+        {rows.map(row => (
+          <div key={row.key} className="contents">
+            <span title={row.name} className="flex min-w-0 items-center gap-1.5 text-fg-secondary">
+              <i aria-hidden className={cn('size-2 shrink-0 rounded-[3px]', row.color)} />
+              <span className="truncate">{row.name}</span>
+            </span>
+            <span className="text-right text-fg-muted">{contextNumber(row.tokens)}</span>
+            <span className="min-w-9 text-right text-label text-fg-faint">
+              {row.kind === 'deferred'
+                ? '—'
+                : percentText((row.tokens / (row.kind === 'used' ? diagnostic!.window : split.window)) * 100)}
+            </span>
+          </div>
+        ))}
+      </div>
+      {!diagnostic && <p className={NOTE}>{tr('overview.ctxNoBreakdown')}</p>}
+      {diagnostic && (
+        <div className="mt-2 divide-y divide-line/50">
+          <ContextDetailList title={tr('session.contextData.mcpTools')} rows={diagnostic.tools} />
+          <ContextDetailList title={tr('session.contextData.memoryFiles')} rows={diagnostic.memory} />
+          <ContextDetailList title={tr('session.contextData.customAgents')} rows={diagnostic.agents} />
+          <ContextDetailList title={tr('overview.ctxSkills')} rows={diagnostic.skills} />
+        </div>
+      )}
+      {context.diagnostic && (context.diagnosticStale || context.stale) && (
+        <p className={NOTE}>{tr('overview.contextStale')}</p>
+      )}
       <div className={SECTION_LINKS}>
         {compact.button}
         {context.diagnostic && hasComposer && (
@@ -236,5 +253,56 @@ function ContextBody({
       </div>
       {compact.details}
     </>
+  )
+}
+
+export function contextOverviewRows(context: ContextWindow) {
+  const diagnostic = context.diagnostic
+  const split = contextSplit(context)
+  if (!split || !diagnostic) return []
+  const segments = contextSegments({ ...context, stale: false, diagnosticStale: false })
+  const used = segments.filter(row => row.kind === 'used' && row.tokens > 0)
+  const rows = [
+    ...used,
+    ...(split.buffer
+      ? [
+          {
+            name: contextLabel('Autocompact buffer'),
+            kind: 'buffer' as const,
+            tokens: split.buffer,
+            color: 'ov-hatch bg-ov-track',
+          },
+        ]
+      : []),
+    { name: contextLabel('Free space'), kind: 'free' as const, tokens: split.free, color: 'bg-ov-track' },
+    ...diagnostic.categories
+      .filter(row => row.kind === 'deferred' && row.tokens > 0)
+      .map(row => ({ ...row, name: contextLabel(row.name), color: 'bg-fg-faint/35' })),
+  ]
+  return rows.map((row, index) => ({ ...row, key: row.kind + ':' + index + ':' + row.name }))
+}
+
+function ContextDetailList({ title, rows }: { title: string; rows: ContextDetail[] }) {
+  if (!rows.length) return null
+  return (
+    <details className="py-1">
+      <summary className="cursor-pointer px-0.5 py-1 text-fg-secondary">
+        <span>{title}</span>
+        <span className="float-right tabular-nums text-fg-muted">{rows.length}</span>
+      </summary>
+      <ul className="max-h-52 space-y-1 overflow-y-auto py-1 pl-2 text-label">
+        {rows.map((row, index) => (
+          <li key={row.name + ':' + index} className="flex items-baseline gap-2">
+            <span
+              title={row.source ? row.name + ' · ' + row.source : row.name}
+              className="min-w-0 flex-1 truncate text-fg-muted"
+            >
+              {row.name}
+            </span>
+            <span className="shrink-0 tabular-nums text-fg-faint">{contextNumber(row.tokens)}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
   )
 }

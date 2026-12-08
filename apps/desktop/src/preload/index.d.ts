@@ -30,6 +30,7 @@ export type * from './log'
 export type * from './feedback'
 
 export interface PixelskyBridge {
+  aosk: import('../shared/types/aosk-storage').AoskStorageBridge
   machines: import('./machines').MachineBridge
   extensions: ExtensionsBridge
   /** 扩展包（语法 / 主题 / 图标 / 片段 / 任务 / 技能 / 提示词） */
@@ -48,6 +49,7 @@ export interface PixelskyBridge {
   account: AccountBridge
   /** 引擎系统：项目、会话、对话（docs/engines.md） */
   engine: EngineBridge
+  aoskInspector: import('../shared/types/aosk-inspector').AoskInspectorBridge
   platformCatalog: PlatformCatalogBridge
   /** 自定义 API 的接口配置（docs/ui/custom-api.md） */
   providers: ProvidersBridge

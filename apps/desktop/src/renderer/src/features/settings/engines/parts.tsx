@@ -26,6 +26,9 @@ export const AUTH_CHANNEL_OF = { claude: 'claude', codex: 'chatgpt', dot: 'chatg
 
 /** 详情页头部的一句介绍 */
 export const ENGINE_INTRO: Record<EngineId, string> = {
+  get opencode() {
+    return tr('engine.opencode.intro')
+  },
   get dot() {
     return tr('engine.dot.intro')
   },

@@ -512,11 +512,13 @@ export function ZoomableImage({
   alt,
   bytes,
   className,
+  onError,
 }: {
   src: string
   alt: string
   bytes?: number
   className?: string
+  onError?: () => void
 }) {
   useI18n()
   const [open, setOpen] = useState(false)
@@ -527,6 +529,7 @@ export function ZoomableImage({
         alt={alt}
         title={tr('imageViewer.hint')}
         data-zoomable-image=""
+        onError={onError}
         onDoubleClick={() => setOpen(true)}
         className={cn('cursor-zoom-in', className)}
       />

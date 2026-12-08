@@ -17,6 +17,9 @@ const obj = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
 const validPrice = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1_000_000
 
+const contextLimit = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined
+
 interface Prices {
   byProvider: Map<Provider, Map<string, CloudModelReference>>
 }
@@ -48,10 +51,12 @@ export function crossCheckCatalogs(modelsDev: unknown, openRouter: unknown): Pri
       if ((raw.id !== undefined && raw.id !== id) || !/^[a-z0-9][a-z0-9.-]{0,199}$/.test(id)) continue
       const { input, output } = obj(raw.cost)
       const description = descriptions.get(`${author}/${id}`)
-      if (!description && (!validPrice(input) || !validPrice(output))) continue
+      const contextWindow = contextLimit(obj(raw.limit).context)
+      if (!contextWindow && !description && (!validPrice(input) || !validPrice(output))) continue
       models.set(id, {
         ...(validPrice(input) && validPrice(output) ? { price: { currency: 'USD', input, output } } : {}),
         ...(description ? { description } : {}),
+        ...(contextWindow ? { contextWindow } : {}),
       })
     }
     if (models.size) catalog.byProvider.set(provider, models)
@@ -100,7 +105,9 @@ export function displayCatalog(router: unknown, verified: Prices, now: number): 
               .trim()
               .slice(0, 240)
           : ''
+      const contextWindow = contextLimit(row.context_length)
       insert(authorId(author), id, {
+        ...(contextWindow ? { contextWindow } : {}),
         ...(validPrice(input) && validPrice(output)
           ? { price: { currency: 'USD', input, output }, priceExpiresAt: now + 86_400_000 }
           : {}),
@@ -211,7 +218,8 @@ export class CloudModelMetadata {
         const found = matchDisplayModel(this.display, id)
         if (!found) return []
         if (currentCloudModelPrice(found, this.clock())) return [[id, found]]
-        return found.description ? [[id, { description: found.description }]] : []
+        const { price: _price, priceExpiresAt: _expires, ...reference } = found
+        return Object.keys(reference).length ? [[id, reference]] : []
       }),
     )
   }
@@ -219,6 +227,7 @@ export class CloudModelMetadata {
   get(provider: string, id: string): CloudModelReference | undefined {
     const reference = pickCloudReference(this.state, provider, id)
     if (!reference || currentCloudModelPrice(reference, this.clock()) || !reference.price) return reference
-    return reference.description ? { description: reference.description } : undefined
+    const { price: _price, priceExpiresAt: _expires, ...metadata } = reference
+    return Object.keys(metadata).length ? metadata : undefined
   }
 }

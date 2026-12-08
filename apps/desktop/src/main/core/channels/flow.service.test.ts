@@ -172,6 +172,22 @@ afterEach(async () => {
 })
 
 describe('流程调度', () => {
+  it('stores a handoff brief atomically on a draft and dispatches nothing before start', async () => {
+    const { c, ch, a } = await setup()
+    await c.flowAction(ch, {
+      type: 'create',
+      title: 'inspect',
+      isolate: true,
+      steps: [{ id: 's', kind: 'work', memberId: a, deps: [], title: 'inspect' }],
+      brief: { goal: 'x'.repeat(700), facts: [{ k: 'scope', v: 'local files', by: SELF_ID }], open: [] },
+    })
+    const flow = flowOf(c, ch)
+    expect(flow.status).toBe('draft')
+    expect(flow.brief?.goal).toHaveLength(500)
+    expect(flow.brief?.facts[0].v).toBe('local files')
+    expect(flow.isolate).not.toBe(false)
+    expect(sends()).toEqual([])
+  })
   it('① 交付 → ② 带着 ① 的结果开始 → ③ 打回 → ② 第 2 轮 → ③ 再审通过 → ④ 汇总 → 流程完成', async () => {
     const { c, a, b, r, ch } = await setup()
     const { messageId } = await c.flowAction(ch, {

@@ -6,7 +6,7 @@ import { basename, isAbsolute, join, sep } from 'node:path'
 import { DOT_FILE_LIMIT } from '@pixelsky/engine'
 import type { EngineHost } from '@pixelsky/engine'
 import type { FileAttachment, SessionSnapshot } from '@pixelsky/protocol'
-import { CHAT_PROJECT_ID, supportsChatGptDot } from '@pixelsky/protocol'
+import { CHAT_PROJECT_ID, DOT_TEXT_LIMIT, supportsChatGptDot } from '@pixelsky/protocol'
 import type { DotChatMessage } from '@pixelsky/engine'
 import type { DotCatalogState, DotChatChange, DotEntry, DotLocalFile } from '../../shared/types/dot-chat'
 import { safeFileName } from '../../shared/safeFileName'
@@ -162,7 +162,8 @@ export class DotChatSessions {
       (typeof requestId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId))
     )
       throw new Error('Invalid Dot request ID')
-    if (typeof text !== 'string' || text.length > 100_000) throw new Error('Invalid Dot message')
+    if (typeof text !== 'string') throw new Error('Invalid Dot message')
+    if (text.length > DOT_TEXT_LIMIT) throw new Error('Dot message exceeds the desktop text limit')
     if (!Array.isArray(fileIds) || fileIds.length > 10 || fileIds.some(id => typeof id !== 'string'))
       throw new Error('Invalid Dot attachments')
     const files = fileIds.map(id => {
@@ -175,17 +176,18 @@ export class DotChatSessions {
     if (snapshot.record.id !== sessionId) throw new Error('Dot conversation changed; reload before sending')
     await this.host.send(
       snapshot.record.id,
-      files.length ? { text, files, clientMessageId: (requestId as string | undefined) ?? randomUUID() } : text,
+      files.length || requestId ? { text, files, clientMessageId: (requestId as string | undefined) ?? randomUUID() } : text,
     )
     for (const id of fileIds) this.selected.get(key)?.delete(id)
   }
 
   async pickFiles(key: string, paths: string[], withPreviews = false): Promise<DotLocalFile[]> {
     this.entry(key)
+    if (paths.length > 10) throw new Error('Dot supports at most 10 attachments per message')
     const selected = this.selected.get(key) ?? new Map<string, FileAttachment>()
     this.selected.set(key, selected)
     const next: FileAttachment[] = []
-    for (const path of paths.slice(0, 10)) {
+    for (const path of paths) {
       const info = await stat(path)
       if (!info.isFile() || info.size > DOT_FILE_LIMIT)
         throw new Error('Dot attachment exceeds 20 MiB or is not a file')
@@ -236,11 +238,21 @@ export class DotChatSessions {
     }
   }
 
-  async download(key: string, fileId: unknown, signal?: AbortSignal) {
+  private knownFile(key: string, fileId: unknown): string {
     if (typeof fileId !== 'string' || !this.knownFiles.get(key)?.has(fileId))
       throw new Error('Dot file is not in this conversation')
+    return fileId
+  }
+
+  async fileInfo(key: string, fileId: unknown, signal?: AbortSignal) {
     const entry = this.entry(key)
-    return this.host.downloadDotFile(entry.account, entry, fileId, signal)
+    return this.host.dotFileInfo(entry.account, entry, this.knownFile(key, fileId), signal)
+  }
+
+  async download(key: string, fileId: unknown, signal?: AbortSignal) {
+    const known = this.knownFile(key, fileId)
+    const entry = this.entry(key)
+    return this.host.downloadDotFile(entry.account, entry, known, signal)
   }
 
   async computerOffer(key: string, offer: unknown, signal?: AbortSignal) {

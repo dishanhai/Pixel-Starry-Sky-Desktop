@@ -63,8 +63,8 @@ export class GenTimer {
   }
 
   /** 把量到的写进这一轮的用量 */
-  apply(models: Record<string, ModelTurnUsage>, startedAt: number): void {
-    this.flush()
+  apply(models: Record<string, ModelTurnUsage>, startedAt: number, final = true): void {
+    if (final) this.flush()
     for (const [model, span] of this.spans) {
       const m = usageOfModel(models, model)
       if (!m) continue

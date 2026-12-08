@@ -113,6 +113,9 @@ const engine: EngineBridge = {
   modelMetadata: () => call('modelMetadata:get'),
   setModelDetail: patch => call('modelMetadata:setDetail', patch),
   setCloudModelCatalog: enabled => call('modelMetadata:setCloudCatalog', enabled),
+  modelUsageMonth: () => call('modelUsage:month'),
+  localWindowValues: (engine, ranges) => call('quota:localWindowValues', engine, ranges),
+  modelIq: force => call('modelIq:refresh', force),
   modelDisplayReferences: (ids, force) => call('modelDisplay:references', ids, force),
   updateEngine: engine => call('engine:update', engine),
   installEngine: engine => call('engine:install', engine),
@@ -227,6 +230,19 @@ const engine: EngineBridge = {
 
 // 「关于」页：版本、运行环境，打开数据目录等（docs/ui/settings.md §5）
 const appInfo: AppInfoBridge = {
+  chatState: () => call('native-chat:state'),
+  chatAccount: action => call('native-chat:account', action),
+  chatSend: request => call('native-chat:send', request),
+  chatPickFiles: (dropped?: File[]) => call('native-chat:pick-files', dropped?.map(file => webUtils.getPathForFile(file))),
+  chatStop: id => call('native-chat:stop', id),
+  onChatDelta: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, id: string, delta: string) =>
+      callback(id, delta)
+    on('native-chat:delta', listener)
+    return () => {
+      ipcRenderer.removeListener('native-chat:delta', listener)
+    }
+  },
   getInfo: () => call('app:info'),
   open: link => call('app:open', link),
   whatsNew: () => call('app:whatsNew'),
@@ -693,7 +709,17 @@ const feedback: FeedbackBridge = {
     return () => ipcRenderer.removeListener('feedback:changed', listener)
   },
 }
+const aoskInspector: import('../shared/types/aosk-inspector').AoskInspectorBridge = {
+  subscribe: (id, token, enabled) => call('aoskInspector:subscribe', id, token, enabled),
+  onReading: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, token: string, reading: import('../shared/types/aosk-inspector').AoskInspectorReading) => callback(token, reading)
+    on('aoskInspector:reading', listener)
+    return () => ipcRenderer.removeListener('aoskInspector:reading', listener)
+  },
+}
+
 contextBridge.exposeInMainWorld('pixelsky', {
+  aoskInspector,
   tray,
   settingsWindow,
   dotChat: {
@@ -717,6 +743,7 @@ contextBridge.exposeInMainWorld('pixelsky', {
       on('dotChat:changed', listener)
       return () => ipcRenderer.removeListener('dotChat:changed', listener)
     },
+    fileInfo: (key: string, fileId: string) => invoke('dotChat:file', key, fileId, true),
     file: (key: string, fileId: string) => invoke('dotChat:file', key, fileId),
     saveFile: (key: string, fileId: string) => invoke<boolean>('dotChat:saveFile', key, fileId),
     computerOffer: (key: string, offer: string) => invoke<string>('dotChat:computerOffer', key, offer),
@@ -845,11 +872,25 @@ contextBridge.exposeInMainWorld('pixelsky', {
       return () => ipcRenderer.removeListener('quota:changed', listener)
     },
   } satisfies import('../shared/types/quota').QuotaBridge,
+  aosk: {
+    archive: id => call('aosk:archive', id),
+    memories: id => call('aosk:memories', id),
+    watch: (id, mounted) => call('aosk:watch', id, mounted),
+    clear: (id, revision) => call('aosk:clear', id, revision),
+    abandon: (id,taskId,clientId,revision)=>call('aosk:abandon',id,taskId,clientId,revision),
+    retention: (id, days, revision) => call('aosk:retention', id, days, revision),
+    dispatch: (id, input, revision) => call('aosk:dispatch', id, input, revision),
+    load: id => call('aosk:load', id),
+    save: (id, data, revision) => call('aosk:save', id, data, revision),
+    trace: id => call('aosk:trace', id),
+  } satisfies import('../shared/types/aosk-storage').AoskStorageBridge,
   ai: {
     commitMessage: request => call('ai:commitMessage', request),
     optimizePrompt: request => call('ai:optimizePrompt', request),
+    summarizeConversation: request => call('ai:summarizeConversation', request),
     inlineEdit: request => call('ai:inlineEdit', request),
     memberDraft: request => call('ai:memberDraft', request),
+    aosk: request => call('ai:aosk', request),
     review: request => call('ai:review', request),
     cancel: requestId => call('ai:cancel', requestId),
     commitCharge: requestId => call('ai:commitCharge', requestId),

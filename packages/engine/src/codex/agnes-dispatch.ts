@@ -10,7 +10,7 @@ import { array, object, string } from './process'
 const AGNES_PLUGIN = 'pixelsky-agnes-dispatch'
 const AGNES_MARKETPLACE = 'pixelsky-agnes-builtin'
 const AGNES_PLUGIN_ID = `${AGNES_PLUGIN}@${AGNES_MARKETPLACE}`
-const AGNES_DISPATCH_MATCHER = '^(collaboration[.:]?)?(spawn_agent|Agent)$'
+const AGNES_DISPATCH_MATCHER = '^((collaboration[.:])?(spawn_agent|Agent)|collaborationspawn_agent)$'
 const pending = new Map<string, Promise<RegisterResult>>()
 
 /** Codex 里同名登记指向别处、又看不出是像素星空自带的：不悄悄覆盖，交给用户在设置卡上确认（docs/ui/codex-subagent-model.md §11） */
@@ -128,7 +128,16 @@ export function registerBundledDispatch(
         replaced = old
       }
     }
-    const installed = (await command('list')).installed
+    // Listing all plugins can wait for unrelated remote catalogs. Query only our local marketplace.
+    const scoped = await exec(launcher, ['plugin', 'list', '--marketplace', AGNES_MARKETPLACE, '--json'], env, 8_000, {
+      cwd: dirname(root),
+    })
+    const installed = scoped.ok
+      ? parsed(scoped.stdout).installed
+      : /(?:unexpected|unrecognized|unknown) (?:argument|option)[^\r\n]*--marketplace/i.test(scoped.stderr)
+        ? (await command('list')).installed
+        : null
+    if (!scoped.ok && installed === null) throw new Error('无法读取 Agnes 内置市场的插件状态，请重试。')
     if (!Array.isArray(installed)) throw new Error('当前 Codex 未返回可识别的插件列表。')
     const plugin = installed.map(object).find(p => p.pluginId === AGNES_PLUGIN_ID)
     if (plugin && plugin.enabled !== true) throw new Error('Agnes 内置组件在 Codex 中已停用。')
@@ -146,38 +155,49 @@ export function registerBundledDispatch(
 }
 export type DispatchMode = 'suggest' | 'force'
 export interface DispatchRequest {
+  toolUseId?: string
   threadId: string
   turnId: string
   task: string
 }
+export type DispatchReceipt = {
+  agent: string
+  model: string
+  effort: string | null
+  source: 'agnes' | 'suggestion-match' | 'suggestion-not-used' | 'codex' | 'unverified'
+}
+type DispatchReceiptRequest = { threadId: string; turnId: string; toolUseId: string }
 export type DispatchDecision = { model: string; effort?: string; marker?: string } | { reason: string }
 
-export function trustedDispatchHook(value: unknown): boolean {
-  return array(object(value).data).some(entry =>
-    array(object(entry).hooks).some(raw => {
-      const hook = object(raw)
-      return (
-        hook.source === 'plugin' &&
-        hook.pluginId === AGNES_PLUGIN_ID &&
-        hook.eventName === 'preToolUse' &&
-        hook.enabled === true &&
-        (hook.trustStatus === 'trusted' || hook.trustStatus === 'managed') &&
-        hook.matcher === AGNES_DISPATCH_MATCHER
-      )
-    }),
-  )
+export function dispatchHookState(value: unknown, eventName: 'preToolUse' | 'postToolUse') {
+  if (!Array.isArray(object(value).data)) return 'unavailable'
+  const hooks = array(object(value).data)
+    .flatMap(entry => array(object(entry).hooks))
+    .map(object)
+    .filter(hook =>
+      hook.source === 'plugin' &&
+      hook.pluginId === AGNES_PLUGIN_ID &&
+      hook.eventName === eventName &&
+      hook.matcher === AGNES_DISPATCH_MATCHER,
+    )
+  const enabled = hooks.filter(hook => hook.enabled === true)
+  if (enabled.some(hook => hook.trustStatus === 'trusted' || hook.trustStatus === 'managed')) return 'ok'
+  if (enabled.some(hook => hook.trustStatus === 'modified')) return 'modified'
+  if (enabled.length) return 'untrusted'
+  return hooks.length ? 'disabled' : 'missing'
 }
 
 /** A per-session, loopback-only callback. No Codex credentials, transcript, or file access in the plugin. */
 export async function startDispatchBridge(
   route: (input: DispatchRequest, signal: AbortSignal) => Promise<DispatchDecision>,
+  receipt?: (input: DispatchReceiptRequest, signal: AbortSignal) => Promise<DispatchReceipt | null>,
 ): Promise<{ env: NodeJS.ProcessEnv; close: () => void }> {
   const secret = Buffer.from('Bearer ' + randomUUID() + randomUUID())
   const server = createServer(async (req, res) => {
     const authorization = Buffer.from(req.headers.authorization ?? '')
     if (
       req.method !== 'POST' ||
-      req.url !== '/agnes' ||
+      (req.url !== '/agnes' && req.url !== '/agnes/receipt') ||
       authorization.length !== secret.length ||
       !timingSafeEqual(authorization, secret)
     ) {
@@ -186,7 +206,7 @@ export async function startDispatchBridge(
     }
     const abort = new AbortController()
     res.once('close', () => abort.abort())
-    const respond = (decision: DispatchDecision) => {
+    const respond = (decision: DispatchDecision | { receipt: DispatchReceipt | null }) => {
       if (!res.destroyed) res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(decision))
     }
     try {
@@ -201,12 +221,21 @@ export async function startDispatchBridge(
       const data = object(JSON.parse(body))
       const threadId = string(data.threadId),
         turnId = string(data.turnId),
-        task = string(data.task)
+        task = string(data.task),
+        toolUseId = string(data.toolUseId)
+      if (req.url === '/agnes/receipt') {
+        respond({
+          receipt: threadId && turnId && toolUseId && receipt
+            ? await receipt({ threadId, turnId, toolUseId }, abort.signal)
+            : null,
+        })
+        return
+      }
       if (!threadId || !turnId || !task.trim()) {
         respond({ reason: 'Agnes requires the native thread, turn, and delegated task.' })
         return
       }
-      respond(await route({ threadId, turnId, task: task.slice(0, 4000) }, abort.signal))
+      respond(await route({ threadId, turnId, task: task.slice(0, 4000), ...(toolUseId ? { toolUseId } : {}) }, abort.signal))
     } catch {
       respond({ reason: 'Agnes could not evaluate this dispatch.' })
     }

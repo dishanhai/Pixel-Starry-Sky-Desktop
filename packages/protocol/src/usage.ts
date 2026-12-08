@@ -129,6 +129,12 @@ export interface UsageSummary {
   groups: Record<UsageDimension, UsageGroupRow[]>
 }
 
+export interface LocalWindowValue {
+  usd: number
+  priced: number
+  unpriced: number
+}
+
 export interface UsagePage {
   records: UsageRecord[]
   total: number

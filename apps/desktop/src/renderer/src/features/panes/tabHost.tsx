@@ -10,6 +10,7 @@ import { ErrorBoundary } from '@/ui/ErrorBoundary'
 import { reportRendererError } from '@/features/logs/rendererErrors'
 import { forgetInput, noteSessionSwitch } from '@/features/logs/switchTiming'
 import { SessionView } from '@/features/session/SessionView'
+import { ForegroundSession } from '@/features/session/aosk/foreground'
 import { isLive, useSessionTitle } from '@/features/engine'
 import { noteTabSessions } from '@/features/engine/store'
 import { FileEditor } from '@/features/editor/FileEditor'
@@ -193,21 +194,23 @@ const TabBody = memo(function TabBody({
         {isFileTab(tab) ? (
           <FileEditor id={tab} active={active} />
         ) : (
-          <SessionView
-            active={active}
-            embedded
-            sessionId={sessionId}
-            draftKey={isLive ? tab : `demo:${tab}`}
-            title={title}
-            sidebarOpen={sidebarOpen}
-            panelOpen={panelOpen}
-            onToggleSidebar={onToggleSidebar}
-            onTogglePanel={onTogglePanel}
-            onOpenSession={id => {
-              forgetInput()
-              paneActions.replace(tab, id)
-            }}
-          />
+          <ForegroundSession.Provider value={active}>
+            <SessionView
+              active={active}
+              embedded
+              sessionId={sessionId}
+              draftKey={isLive ? tab : `demo:${tab}`}
+              title={title}
+              sidebarOpen={sidebarOpen}
+              panelOpen={panelOpen}
+              onToggleSidebar={onToggleSidebar}
+              onTogglePanel={onTogglePanel}
+              onOpenSession={id => {
+                forgetInput()
+                paneActions.replace(tab, id)
+              }}
+            />
+          </ForegroundSession.Provider>
         )}
       </ErrorBoundary>
     </div>

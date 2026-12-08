@@ -1,4 +1,3 @@
-import { AdvisorIsolationError } from '../src/oneshot'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -118,6 +117,96 @@ function setup(
   return { adapter, session, log, events, messages, launches }
 }
 describe('Codex app-server adapter', () => {
+  it('opens the first turn without an account quota RPC or duplicate account/config reads', async () => {
+    const { session, messages } = setup(10_000, {
+      env: {
+        FAKE_CODEX_ACCOUNT: JSON.stringify({
+          account: { type: 'chatgpt', planType: 'pro' },
+          requiresOpenaiAuth: true,
+        }),
+        FAKE_CODEX_RATE_LIMITS_ERROR: 'quota endpoint unavailable',
+      },
+    })
+    await host!.send(session.id, 'hello')
+    await wait(() => host!.open(session.id).items.some(i => i.kind === 'turn_stats'))
+    const methods = messages().map(m => m.method)
+    const turnStart = methods.indexOf('turn/start')
+    const sessionStart = methods.lastIndexOf('initialize', turnStart)
+    expect(turnStart).toBeGreaterThan(sessionStart)
+    expect(methods.slice(0, turnStart)).not.toContain('account/rateLimits/read')
+    expect(methods.slice(0, sessionStart).filter(m => m === 'account/read')).toHaveLength(1)
+    expect(methods.slice(sessionStart, turnStart).filter(m => m === 'config/read')).toHaveLength(1)
+    expect(methods.indexOf('configRequirements/read', sessionStart)).toBeLessThan(
+      methods.indexOf('thread/start', sessionStart),
+    )
+  })
+
+  it('splits main and child cache; stale and repeated snapshots do not add observations or usage', async () => {
+    const { session, events } = setup(10_000, {
+      env: { FAKE_CODEX_CHILD: '1', FAKE_CODEX_USAGE_REPLAY: '1' },
+    })
+    await host!.send(session.id, 'hello')
+    await wait(() => host!.open(session.id).items.some(i => i.kind === 'turn_stats'))
+    const item = host!.open(session.id).items.find(i => i.kind === 'turn_stats')
+    expect(item?.kind === 'turn_stats' && item.usage.codexCache).toEqual({
+      main: { input: 100, read: 50 },
+      agents: { input: 1000, read: 0 },
+    })
+    expect(item?.kind === 'turn_stats' && item.usage.models['fake-codex'].input).toBe(50)
+    expect(item?.kind === 'turn_stats' && item.usage.models['gpt-sub'].input).toBe(1000)
+    const updates = events.flatMap(e =>
+      e.kind === 'session' && e.event.type === 'live_turn_usage' ? [e.event] : [],
+    )
+    const completed = events.findIndex(e => e.kind === 'session' && e.event.type === 'turn_completed')
+    expect(updates).toHaveLength(2)
+    expect(events.findLastIndex(e => e.kind === 'session' && e.event.type === 'live_turn_usage')).toBeLessThan(completed)
+    expect(updates[0]?.usage).toMatchObject({
+      models: { 'gpt-sub': { input: 1000, output: 200, costUsd: null } },
+      codexCache: { main: { read: null }, agents: { input: 1000, read: 0 } },
+    })
+    expect(updates[0]?.usage.models['fake-codex']).toBeUndefined()
+    expect(updates[1]?.usage).toMatchObject({
+      models: { 'fake-codex': { input: 50, output: 10, costUsd: null } },
+      codexCache: item?.kind === 'turn_stats' && item.usage.codexCache,
+    })
+    expect(host!.open(session.id).liveTurnUsage).toBeUndefined()
+    expect(
+      events.filter(
+        e => JSON.stringify(e).includes('"source":"request"') && JSON.stringify(e).includes('"cacheRead":50'),
+      ),
+    ).toHaveLength(1)
+  })
+
+  it('does not present a missing Codex cache counter as zero', async () => {
+    const { session } = setup(10_000, { env: { FAKE_CODEX_MISSING_CACHE: '1' } })
+    await host!.send(session.id, 'hello')
+    await wait(() => host!.open(session.id).items.some(i => i.kind === 'turn_stats'))
+    const item = host!.open(session.id).items.find(i => i.kind === 'turn_stats')
+    expect(item?.kind === 'turn_stats' && item.usage.codexCache).toEqual({ main: { input: 100, read: null } })
+    expect(host!.open(session.id).context?.cacheRead).toBeNull()
+  })
+
+  it('preserves the native thread when resume fails for an unrelated reason', async () => {
+    const { session, messages } = setup(5, { env: { FAKE_CODEX_RESUME_ERROR: 'temporary backend unavailable' } })
+    await host!.send(session.id, 'first')
+    await wait(() => host!.open(session.id).items.some(i => i.kind === 'turn_stats'))
+    const oldId = host!.open(session.id).record.engineSessionId
+    writeFileSync(join(root, 'resume-fail'), '')
+    await new Promise(r => setTimeout(r, 200))
+    const from = messages().length
+    await host!.send(session.id, 'second')
+    await wait(() =>
+      host!.open(session.id).items.some(i => i.kind === 'notice' && i.text.includes('temporary backend unavailable')),
+    )
+    expect(host!.open(session.id).record.engineSessionId).toBe(oldId)
+    const methods = messages()
+      .slice(from)
+      .map(m => m.method)
+    expect(methods).toContain('thread/resume')
+    for (const method of ['thread/start', 'thread/fork', 'thread/inject_items', 'turn/start', 'thread/archive'])
+      expect(methods).not.toContain(method)
+  })
+
   it('检测时分清授权来源：ChatGPT 登录、API Key、config.toml 里自己的接口、没登录', async () => {
     const info = async (account: unknown, provider = 'openai') => {
       const { adapter } = setup(50, {
@@ -206,6 +295,7 @@ describe('Codex app-server adapter', () => {
       expect.objectContaining({
         level: 'warn',
         text: 'Codex switched the model from fake-codex to fake-codex-safe: the request was flagged as high-risk cybersecurity activity',
+        modelReroute: { from: 'fake-codex', to: 'fake-codex-safe', turnId: expect.any(String), at: expect.any(Number) },
       }),
     ])
     const retries = events.flatMap(e =>
@@ -413,6 +503,32 @@ describe('Codex app-server adapter', () => {
     host!.answer(session.id, 'approve', { type: 'deny' })
     await wait(() => host!.open(session.id).state === 'idle')
   })
+  it('streams one nested TODO per Codex turn, and skips it for simple requests', async () => {
+    const { session, messages } = setup(50, { env: { FAKE_CODEX_DEVELOPER_NOTE: 'Keep my project note.' } })
+    const todos = () => host!.open(session.id).items.filter(i => i.kind === 'todo')
+    await host!.send(session.id, '你好')
+    await wait(() => host!.open(session.id).state === 'idle')
+    const instructions = messages().find(m => m.method === 'thread/start')!.params.developerInstructions
+    expect(instructions).toContain('Keep my project note.')
+    expect(instructions).toContain('Skip it for simple questions')
+    expect(todos()).toEqual([])
+
+    await host!.send(session.id, 'test live TODO')
+    await wait(() => todos().length === 1)
+    expect(todos()[0]!.steps[1]).toMatchObject({ taskKey: '1.1', text: 'API', status: 'in_progress' })
+    await wait(() => host!.open(session.id).state === 'idle')
+    expect(todos()).toMatchObject([
+      {
+        updates: 2,
+        steps: [
+          { taskKey: '1', status: 'in_progress' },
+          { taskKey: '1.1', status: 'completed' },
+          { taskKey: '1.2', status: 'in_progress' },
+        ],
+      },
+    ])
+  })
+
   describe('自动审核', () => {
     const items = (id: string) => host!.open(id).items
     const started = (messages: () => Array<{ method: string; params: Record<string, unknown> }>, method: string) =>
@@ -1016,6 +1132,7 @@ describe('Codex app-server adapter', () => {
     const activity = (id: string, kind: string, model: string | null) => ({
       type: 'SubAgentActivity',
       model,
+      ...(kind === 'started' ? { reasoning_effort: 'medium' } : {}),
       id,
       kind,
       agent_thread_id: 'child-1',
@@ -1042,6 +1159,7 @@ describe('Codex app-server adapter', () => {
         label: 'pattern_api',
         model: 'gpt-x',
         state: 'completed',
+        effort: 'medium',
         startedAt: at + 1000,
         durationMs: 60_000,
         toolUseId: 'cx-call_spawn',
@@ -1764,164 +1882,39 @@ describe('Codex app-server adapter', () => {
     )
     expect(host!.open(session.id).items.some(i => i.kind === 'notice' && i.text.includes('不在这条线路里'))).toBe(false)
   })
-  it('Agnes asks the selected evaluator, advises only a catalog worker, and leaves the main model unchanged', async () => {
-    const { adapter, session, messages } = setup(50, {
-      env: { FAKE_CODEX_PROVIDER: 'openai' },
-      launch: { subagentAdvisor: { evaluator: 'fake-plain', models: [null, 'fake-plain', null] } },
-    })
-    const evaluate = vi.spyOn(adapter, 'oneShot').mockResolvedValue({
-      model: 'fake-plain',
-      text: '{"difficulty":"medium"}',
-      usage: null,
-    })
-    await host!.send(session.id, '帮我整理这一页')
-    await wait(() => host!.open(session.id).state === 'idle')
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        model: 'fake-plain',
-        requireEphemeral: true,
-        prompt: expect.stringContaining('帮我整理这一页'),
-      }),
-      expect.any(AbortSignal),
-      expect.objectContaining({ env: expect.objectContaining({ FAKE_CODEX_PROVIDER: 'openai' }) }),
-    )
-    expect(evaluate.mock.calls[0][0].prompt).not.toContain('Configured candidates')
-    expect(evaluate.mock.calls[0][0].advisorModelIds).toBeUndefined()
-    const input = messages().find(m => m.method === 'turn/start')?.params
-    expect(input.model).toBe('fake-codex')
-    expect(input.input).toEqual([expect.objectContaining({ text: '帮我整理这一页' })])
-    expect(messages().find(m => m.method === 'thread/inject_items')?.params.items[0]).toMatchObject({
-      role: 'developer',
-      content: [expect.objectContaining({ text: expect.stringContaining('consider fake-plain') })],
-    })
-    expect(host!.open(session.id).items.some(item => item.kind === 'user' && item.text === '帮我整理这一页')).toBe(true)
-  })
-  it('Agnes shares only the opt-in list and can suggest the evaluator’s valid cross-tier pick', async () => {
-    const { adapter, session, messages } = setup(50, {
-      env: { FAKE_CODEX_PROVIDER: 'openai' },
+  it('migrates legacy Agnes to suggestion at dispatch, without injecting parent-turn instructions', async () => {
+    const { session, adapter, messages } = setup(60_000, {
+      env: { FAKE_CODEX_PROVIDER: 'openai', FAKE_AGNES_DISPATCH_TRUSTED: '1' },
       launch: {
         subagentAdvisor: {
           evaluator: 'fake-plain',
           evaluatorPicksModel: true,
-          models: ['fake-codex', 'missing-worker', 'fake-plain'],
+          models: [null, 'fake-plain', null],
         },
       },
     })
     const evaluate = vi.spyOn(adapter, 'oneShot').mockResolvedValue({
       model: 'fake-plain',
-      text: '{"difficulty":"light","model":"fake-plain"}',
+      text: '{"difficulty":"medium","model":"fake-plain"}',
       usage: null,
     })
-    await host!.send(session.id, '改文案')
-    await wait(() => host!.open(session.id).state === 'idle')
-    expect(evaluate.mock.calls[0][0]).toMatchObject({
-      advisorModelIds: ['fake-codex', 'fake-plain'],
-      requireEphemeral: true,
-    })
-    expect(evaluate.mock.calls[0][0].prompt).not.toContain('missing-worker')
-    const input = messages().find(m => m.method === 'turn/start')?.params
-    expect(input.model).toBe('fake-codex')
-    const context = messages().find(m => m.method === 'thread/inject_items')?.params.items[0].content[0].text
-    expect(context).toContain('consider fake-plain')
-    expect(context).not.toContain('missing-worker')
-    expect(input.input[0].text).toBe('改文案')
-  })
-  it('prefers the Agnes pick for explicit Codex spawn overrides without leaking the previous pinned defaults', async () => {
-    const { session, messages, launches } = setup(50, {
-      env: { FAKE_CODEX_PROVIDER: 'openai' },
-      launch: {
-        subagentModel: 'fake-codex',
-        subagentEffort: 'low',
-        subagentFollowAdvisor: true,
-        subagentAdvisor: { evaluator: null, models: [null, 'fake-plain', null] },
-      },
-    })
-    await host!.send(session.id, '整理这一页')
-    await wait(() => host!.open(session.id).state === 'idle')
-    const injected = messages().find(m => m.method === 'thread/inject_items')?.params.items[0]
-    expect(injected.role).toBe('developer')
-    expect(injected.content[0].text).toContain('prefer passing model=fake-plain')
-    expect(injected.content[0].text).not.toContain('reasoning_effort=')
-    expect(launches().at(-1)!.join(' ')).not.toContain('agents.default_subagent')
-    expect(JSON.stringify(host!.open(session.id).items.filter(item => item.kind === 'notice'))).toContain(
-      '已回退至本地规则。原因：未选择评估模型；建议 fake-plain',
-    )
-    expect(messages().find(m => m.method === 'turn/start')?.params.model).toBe('fake-codex')
-  })
-  it('reports that following Agnes alone does not start an evaluator', async () => {
-    const { session, adapter, messages } = setup(50, { launch: { subagentFollowAdvisor: true } })
-    const evaluate = vi.spyOn(adapter, 'oneShot')
-    await host!.send(session.id, '整理这一页')
+    await host!.send(session.id, 'ordinary confidential parent message')
     await wait(() => host!.open(session.id).state === 'idle')
     expect(evaluate).not.toHaveBeenCalled()
-    expect(messages().some(m => m.method === 'thread/inject_items')).toBe(false)
-    expect(JSON.stringify(host!.open(session.id).items.filter(item => item.kind === 'notice'))).toContain(
-      'Agnes：已回退至 Codex 常规派遣（未发送 Agnes 建议）。原因：未开启 Agnes',
-    )
-  })
-  it.each([
-    ['{"difficulty":"medium"}', '已完成评估（fake-plain）；评估建议 fake-plain'],
-    ['not valid', '已回退至本地规则。原因：评估返回无效结果；建议 fake-plain'],
-  ])('reports evaluator outcome before claiming adoption: %s', async (text, expected) => {
-    const { session, adapter } = setup(50, {
-      env: { FAKE_CODEX_PROVIDER: 'openai' },
-      launch: {
-        subagentFollowAdvisor: true,
-        subagentAdvisor: { evaluator: 'fake-plain', models: [null, 'fake-plain', null] },
-      },
-    })
-    vi.spyOn(adapter, 'oneShot').mockResolvedValue({ model: 'fake-plain', text, usage: null })
-    await host!.send(session.id, '整理这一页')
+    await host!.send(session.id, 'test native delegation')
     await wait(() => host!.open(session.id).state === 'idle')
-    expect(JSON.stringify(host!.open(session.id).items.filter(item => item.kind === 'notice'))).toContain(
-      expected + '，已交给主模型，尚未确认采用',
-    )
-  })
-  it.each([
-    [new Error('raw transport diagnostic'), '评估请求失败'],
-    [new AdvisorIsolationError('tools', 'raw isolation diagnostic'), '隔离检查未通过：无法确认工具和连接器均已关闭'],
-  ])('shows a distinct Agnes fallback notice for %s', async (error, cause) => {
-    const { session, adapter } = setup(50, {
-      env: { FAKE_CODEX_PROVIDER: 'openai' },
-      launch: {
-        subagentFollowAdvisor: true,
-        subagentAdvisor: { evaluator: 'fake-plain', models: [null, 'fake-plain', null] },
-      },
-    })
-    vi.spyOn(adapter, 'oneShot').mockRejectedValue(error)
-    await host!.send(session.id, '整理这一页')
-    await wait(() => host!.open(session.id).state === 'idle')
-    expect(host!.open(session.id).items).toContainEqual(
-      expect.objectContaining({
-        kind: 'notice',
-        level: 'warn',
-        text: `Agnes：已回退至本地规则。原因：${cause}；建议 fake-plain，已交给主模型，尚未确认采用`,
-      }),
-    )
-    expect(JSON.stringify(host!.open(session.id).items)).not.toContain('raw ')
-  })
-  it('warns that dispatch fell back to Codex when the server could not inject the Agnes advice', async () => {
-    const { session, adapter, messages } = setup(50, {
-      env: { FAKE_CODEX_PROVIDER: 'openai', FAKE_CODEX_INJECT_FAIL: '1' },
-      launch: {
-        subagentAdvisor: { evaluator: 'fake-plain', models: [null, 'fake-plain', null] },
-      },
-    })
-    vi.spyOn(adapter, 'oneShot').mockResolvedValue({
-      model: 'fake-plain',
-      text: '{"difficulty":"medium"}',
-      usage: null,
-    })
-    await host!.send(session.id, '整理这一页')
-    await wait(() => host!.open(session.id).state === 'idle')
-    expect(host!.open(session.id).items).toContainEqual(
-      expect.objectContaining({
-        kind: 'notice',
-        level: 'warn',
-        text: 'Agnes：已回退至 Codex 常规派遣（未发送 Agnes 建议）。原因：建议 fake-plain 未能交给主模型',
-      }),
-    )
-    expect(messages().find(m => m.method === 'turn/start')?.params.model).toBe('fake-codex')
+    expect(evaluate).toHaveBeenCalledOnce()
+    const { prompt } = evaluate.mock.calls[0][0]
+    expect(prompt).toContain('Review the tiny parser only')
+    expect(prompt).toContain('fake-plain')
+    expect(prompt).not.toContain('fake-codex')
+    expect(prompt).not.toContain('ordinary confidential parent message')
+    expect(messages().filter(m => m.method === 'thread/inject_items')).toHaveLength(0)
+    expect(
+      messages()
+        .filter(m => m.method === 'turn/start')
+        .every(m => m.params.model === 'fake-codex'),
+    ).toBe(true)
   })
   it('does not evaluate ordinary messages in dispatch mode; evaluates the delegated task on the callback', async () => {
     const { session, adapter } = setup(60_000, {
@@ -2005,7 +1998,7 @@ describe('Codex app-server adapter', () => {
     )
   })
 
-  it('Agnes 建议档钩子没信任：照常开工，对话里不出提示，原因记在 flags 里（docs/ui/codex-subagent-model.md §11.5）', async () => {
+  it('Agnes 建议档 Hook 未加载：提醒一次后继续，不静默回退', async () => {
     const { session, messages } = setup(60_000, {
       env: { FAKE_CODEX_PROVIDER: 'openai' },
       launch: {
@@ -2016,8 +2009,23 @@ describe('Codex app-server adapter', () => {
     await wait(() => !!host!.open(session.id).flags?.agnes)
     await wait(() => messages().some(m => m.method === 'turn/start'))
     const snapshot = host!.open(session.id)
-    expect(snapshot.flags?.agnes?.issue).toEqual({ kind: 'hooks' })
-    expect(snapshot.items.some(i => i.kind === 'notice' && i.text.includes('Agnes'))).toBe(false)
+    expect(snapshot.flags?.agnes?.issue).toEqual({ kind: 'hooks', hookPhase: 'dispatch', hookState: 'missing' })
+    expect(snapshot.items.some(i => i.kind === 'notice' && i.text.includes('本轮继续使用 Codex 原生派遣'))).toBe(true)
+  })
+
+  it('warns when the receipt hook changed, without blocking a valid force-mode dispatch', async () => {
+    const { session, messages } = setup(60_000, {
+      env: { FAKE_CODEX_PROVIDER: 'openai', FAKE_AGNES_DISPATCH_TRUSTED: '1', FAKE_AGNES_RECEIPT_TRUST: 'modified' },
+      launch: {
+        subagentAdvisor: { evaluator: 'fake-plain', dispatchMode: 'force', models: [null, 'fake-plain', null] },
+      },
+    })
+    await host!.send(session.id, 'ordinary parent message')
+    await wait(() => !!host!.open(session.id).flags?.agnes)
+    await wait(() => messages().some(m => m.method === 'turn/start'))
+    const snapshot = host!.open(session.id)
+    expect(snapshot.flags?.agnes?.issue).toEqual({ kind: 'hooks', hookPhase: 'receipt', hookState: 'modified' })
+    expect(snapshot.items.some(i => i.kind === 'notice' && i.text.includes('需要重新批准'))).toBe(true)
   })
 
   it('refuses an Agnes force-mode turn when the native dispatch hook is not trusted', async () => {
@@ -2033,9 +2041,9 @@ describe('Codex app-server adapter', () => {
     )
     expect(messages().some(m => m.method === 'turn/start')).toBe(false)
   })
-  it('aborts Agnes when the user stops and does not start the cancelled main turn', async () => {
-    const { session, messages, adapter } = setup(50, {
-      env: { FAKE_CODEX_PROVIDER: 'openai' },
+  it('aborts the dispatch evaluator when the parent Codex turn is stopped', async () => {
+    const { session, messages, adapter } = setup(60_000, {
+      env: { FAKE_CODEX_PROVIDER: 'openai', FAKE_AGNES_DISPATCH_TRUSTED: '1' },
       launch: { subagentAdvisor: { evaluator: 'fake-plain', models: [null, 'fake-plain', null] } },
     })
     let evaluatorSignal: AbortSignal | undefined
@@ -2043,12 +2051,13 @@ describe('Codex app-server adapter', () => {
       evaluatorSignal = signal
       return new Promise(() => {})
     })
-    await host!.send(session.id, '整理这一页')
+    await host!.send(session.id, 'test native delegation')
     await wait(() => !!evaluatorSignal)
     await host!.interrupt(session.id)
-    expect(evaluatorSignal?.aborted).toBe(true)
     await wait(() => host!.open(session.id).state === 'idle')
-    expect(messages().some(m => m.method === 'turn/start')).toBe(false)
+    expect(evaluatorSignal?.aborted).toBe(true)
+    expect(messages().filter(m => m.method === 'turn/start')).toHaveLength(1)
+    expect(messages().some(m => m.method === 'turn/interrupt')).toBe(true)
   })
   it('Agnes sends no evaluator request or advice when no configured model is available', async () => {
     const { adapter, session, messages } = setup(50, {
@@ -2063,21 +2072,27 @@ describe('Codex app-server adapter', () => {
       expect.objectContaining({ type: 'text', text: '帮我整理这一页' }),
     ])
   })
-  it('Agnes does not send advice from a model removed while the evaluator was running', async () => {
+  it('discards a dispatch recommendation when the configuration changes during evaluation', async () => {
     const launch: Partial<CodexLaunchOptions> = {
       subagentAdvisor: { evaluator: 'fake-plain', models: [null, 'fake-plain', null] },
     }
-    const { adapter, session, messages } = setup(50, { env: { FAKE_CODEX_PROVIDER: 'openai' }, launch })
-    vi.spyOn(adapter, 'oneShot').mockImplementation(async () => {
+    const { adapter, session } = setup(60_000, {
+      env: { FAKE_CODEX_PROVIDER: 'openai', FAKE_AGNES_DISPATCH_TRUSTED: '1' },
+      launch,
+    })
+    const evaluate = vi.spyOn(adapter, 'oneShot').mockImplementation(async () => {
       launch.subagentAdvisor = null
       return { model: 'fake-plain', text: '{"difficulty":"medium"}', usage: null }
     })
-    await host!.send(session.id, '帮我整理这一页')
+    await host!.send(session.id, 'test native delegation')
     await wait(() => host!.open(session.id).state === 'idle')
-    expect(adapter.oneShot).toHaveBeenCalledOnce()
-    expect(messages().find(m => m.method === 'turn/start')?.params.input).toEqual([
-      expect.objectContaining({ type: 'text', text: '帮我整理这一页' }),
-    ])
+    expect(evaluate).toHaveBeenCalledOnce()
+    expect(host!.open(session.id).items).toContainEqual(
+      expect.objectContaining({
+        kind: 'assistant',
+        text: 'dispatch decision: fake-codex',
+      }),
+    )
   })
   it('Ultrafast：config.toml 没写模型、会话跟随默认时按目录的默认模型算', async () => {
     const { session, messages } = setup(50, { env: { ...ULTRA, FAKE_CODEX_NO_MODEL: '1' }, model: null })

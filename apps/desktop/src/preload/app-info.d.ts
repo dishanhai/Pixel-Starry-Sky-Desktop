@@ -2,7 +2,15 @@
 
 import type { AppInfo, AppLink, WhatsNewPatch, WhatsNewState } from '../shared/types/app-info'
 
+import type { NativeChatConnection, NativeChatReadFiles, NativeChatReply, NativeChatRequest } from '../shared/types/native-chat'
+
 export interface AppInfoBridge {
+  chatState(): Promise<NativeChatConnection>
+  chatPickFiles(dropped?: File[]): Promise<NativeChatReadFiles | null>
+  chatAccount(action: 'connect' | 'disconnect'): Promise<NativeChatConnection>
+  chatSend(request: NativeChatRequest): Promise<NativeChatReply>
+  chatStop(id: string): Promise<void>
+  onChatDelta(callback: (id: string, delta: string) => void): () => void
   getInfo(): Promise<AppInfo>
   open(link: AppLink): Promise<void>
   /** 更新后的「更新内容」弹窗：要不要弹、是否关了提示 */

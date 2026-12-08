@@ -543,7 +543,7 @@ describe('Codex 换来源接线程', { timeout: 20_000 }, () => {
     const forked = host!.open(session.id).record.engineSessionId!
     expect(forked).not.toBe('fake-thread')
     expect(clientIds(forked)).toEqual(['m0', 'm1', 'm2'])
-    expect(notices(session.id)).toEqual([])
+    expect(notices(session.id).filter(n => n.includes('continued in a fork'))).toHaveLength(1)
     // 换回自己账号：分叉出来的线程绑的是 pixelsky-custom，再分叉回 openai
     await host!.update(session.id, { provider: null })
     const back = messages().length
@@ -556,7 +556,7 @@ describe('Codex 换来源接线程', { timeout: 20_000 }, () => {
       expect.objectContaining({ params: expect.objectContaining({ threadId: forked, modelProvider: 'openai' }) }),
     ])
     expect(clientIds(host!.open(session.id).record.engineSessionId!)).toEqual(['m0', 'm1', 'm2', 'm3'])
-    expect(notices(session.id)).toEqual([])
+    expect(notices(session.id).filter(n => n.includes('continued in a fork'))).toHaveLength(2)
   })
 
   it('回退后换来源：在分叉出来的线程上 thread/revert（轮次 id 不变）', async () => {
@@ -574,7 +574,7 @@ describe('Codex 换来源接线程', { timeout: 20_000 }, () => {
     ).toEqual([expect.objectContaining({ params: { threadId: forked, beforeTurnId: 'turn-2' } })])
     expect(clientIds(forked)).toEqual(['m0', 'n0'])
     expect(clientIds('fake-thread')).toEqual(['m0', 'm1', 'm2'])
-    expect(notices(session.id)).toEqual([])
+    expect(notices(session.id).filter(n => n.includes('continued in a fork'))).toHaveLength(1)
   })
 
   it('换来源后没发消息就切终端：读出线程绑着旧来源，分叉过去再 codex resume 分叉的线程，原线程归档（§15.8）', async () => {
@@ -620,9 +620,8 @@ describe('Codex 换来源接线程', { timeout: 20_000 }, () => {
     const from = again.messages().length
     await again.say(session.id, '二', 'm1')
     const sent = methods(again.messages().slice(from))
-    expect(sent).toEqual(
-      expect.arrayContaining(['thread/resume', 'thread/fork', 'thread/start', 'thread/inject_items']),
-    )
+    expect(sent).toEqual(expect.arrayContaining(['thread/resume', 'thread/start', 'thread/inject_items']))
+    expect(sent).not.toContain('thread/fork')
     expect(host!.open(session.id).record.engineSessionId).not.toBe('fake-thread')
   })
 })
