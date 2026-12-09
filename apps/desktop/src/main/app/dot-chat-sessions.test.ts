@@ -172,6 +172,33 @@ describe('multi-account Dot chats', () => {
     }
   })
 
+  it('expires previously registered overview files when the Dot thread changes', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dot-overview-file-scope-'))
+    let threadId = 'old-thread'
+    const host = {
+      accounts: async () => ({ accounts: [{ id: 'account', plan: 'pro' }] }),
+      dotSignedIn: async () => true,
+      dotCatalog: async () => [{ id: 'dot', name: 'Nova', threadId, status: 'active' }],
+      readDot: async () => ({
+        history: { items: [], before: null },
+        overview: { roomOutputs: [{ fileId: 'file' }] },
+      }),
+      dotFileInfo: vi.fn(async () => ({ name: 'file.txt', mime: 'text/plain' })),
+    }
+    try {
+      const service = new DotChatSessions(host as unknown as EngineHost, root)
+      const { key } = (await service.catalog(true)).entries[0]
+      await service.read(key, { overviewOnly: true })
+      await expect(service.fileInfo(key, 'file')).resolves.toHaveProperty('name', 'file.txt')
+      threadId = 'new-thread'
+      await service.catalog(true)
+      await expect(service.fileInfo(key, 'file')).rejects.toThrow(/not in this conversation/)
+      expect(host.dotFileInfo).toHaveBeenCalledTimes(1)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('respects the server denying Dot access to an eligible Plus account', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dot-plus-'))
     const host = {

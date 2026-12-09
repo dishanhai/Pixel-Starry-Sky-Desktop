@@ -128,6 +128,12 @@ export class DotChatSessions {
     }
     this.eligible = eligible || (retryable && this.eligible)
     this.retryable = retryable
+    if (this.knownFiles.size) {
+      // A stable catalog key does not let a replaced root reuse the old attachment allowlist.
+      const roots = new Map(entries.map(entry => [entry.key, entry.threadId]))
+      for (const previous of this.entries)
+        if (roots.get(previous.key) !== previous.threadId) this.knownFiles.delete(previous.key)
+    }
     this.entries = entries
     this.errors = errors
     // Only a definitive refresh can discard saved rooms or unread markers.
