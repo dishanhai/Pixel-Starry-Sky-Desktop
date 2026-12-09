@@ -301,7 +301,66 @@ describe('native Dot client', () => {
     expect(overview.environment?.capabilities[0].status).toBe('ready')
     expect(overview.activity).toEqual([])
     expect(overview.tasks).toBeNull()
+    expect(overview.activityReadError).toBeUndefined()
+    expect(overview.tasksReadError).toBe('Dot HTTP 503')
     expect(overview.errors).toEqual(['Dot HTTP 503'])
+  })
+
+  it.each([
+    ['forbidden', new Response('', { status: 403 }), 'Dot HTTP 403'],
+    ['signed out', new Response('', { status: 401 }), 'Dot HTTP 401'],
+    ['network failure', undefined, 'Dot network request failed'],
+    ['malformed rows', { data: [{ title: 'No proven ID' }] }, 'Dot protocol identity or response changed'],
+  ])('distinguishes a %s activity feed from a successful empty task feed', async (_, body, error) => {
+    const { client } = setup({
+      '/backend-api/tbo/dot/environment/status': new Response('', { status: 503 }),
+      '/backend-api/tbo/dot/activity?limit=5': body,
+      '/backend-api/tbo/dot/tasks?limit=25': { data: [] },
+    })
+    const overview = await client.overview(await client.discover())
+    expect(overview).toMatchObject({
+      activity: null,
+      activityReadError: error,
+      tasks: [],
+      environment: null,
+    })
+    expect(overview.tasksReadError).toBeUndefined()
+    expect(overview.errors).toEqual(expect.arrayContaining(['Dot HTTP 503', error]))
+  })
+
+  it('returns only supported summary fields and does not follow an unverified project cursor', async () => {
+    const { client, request } = setup({
+      '/backend-api/tbo/dot/environment/status': { status: 'connected' },
+      '/backend-api/tbo/dot/activity?limit=5': {
+        data: [{ id: 'activity', name: 'Reported name', state: 'running', private_extra: 'not offered to UI' }],
+        next_cursor: 'unverified-page',
+      },
+      '/backend-api/tbo/dot/tasks?limit=25': new Response('', { status: 404 }),
+    })
+    const dot = await client.discover()
+    const overview = await client.overview(dot)
+    expect(overview.activity).toEqual([{ id: 'activity', title: 'Reported name', status: 'running' }])
+    expect(overview).not.toHaveProperty('next_cursor')
+    expect(overview.tasks).toBeNull()
+    expect(overview.tasksReadError).toBeUndefined()
+    expect(overview.errors).toEqual([])
+    expect(request.mock.calls.slice(3)).toHaveLength(3)
+  })
+
+  it('does not perform summary requests under credentials for a different account', async () => {
+    const { request } = setup()
+    const credentials = vi.fn().mockResolvedValue(identity)
+    const client = new DotClient({ credentials, fetch: request })
+    const dot = await client.discover()
+    const callsBeforeAccountSwitch = request.mock.calls.length
+    credentials.mockResolvedValue({ ...identity, accountId: 'different-account' })
+    expect(await client.overview(dot)).toMatchObject({
+      activity: null,
+      activityReadError: 'ChatGPT account changed; start a new Dot conversation',
+      tasks: null,
+      tasksReadError: 'ChatGPT account changed; start a new Dot conversation',
+    })
+    expect(request.mock.calls).toHaveLength(callsBeforeAccountSwitch)
   })
 
   it('loads every incremental page, preserves the room cursor, and excludes deleted or unrelated messages', async () => {

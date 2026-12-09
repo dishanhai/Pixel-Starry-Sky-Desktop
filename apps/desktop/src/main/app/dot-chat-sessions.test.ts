@@ -138,6 +138,40 @@ describe('multi-account Dot chats', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+  it('rejects a late overview from a previous Dot thread without registering its files', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dot-stale-overview-'))
+    let threadId = 'old-thread'
+    let completeRead!: () => void
+    const late = {
+      history: { items: [], before: null },
+      overview: { roomOutputs: [{ fileId: 'old-file' }] },
+    }
+    const response = new Promise<typeof late>(resolve => {
+      completeRead = () => resolve(late)
+    })
+    const host = {
+      accounts: async () => ({ accounts: [{ id: 'account', plan: 'pro' }] }),
+      dotSignedIn: async () => true,
+      dotCatalog: async () => [{ id: 'dot', name: 'Nova', threadId, status: 'active' }],
+      readDot: vi.fn(() => response),
+      dotFileInfo: vi.fn(),
+    }
+    try {
+      const service = new DotChatSessions(host as unknown as EngineHost, root)
+      const { key } = (await service.catalog(true)).entries[0]
+      const read = service.read(key, { overviewOnly: true })
+      const rejected = expect(read).rejects.toThrow(/Saved Dot unavailable/)
+      threadId = 'new-thread'
+      expect((await service.catalog(true)).entries[0]).toMatchObject({ key, threadId })
+      completeRead()
+      await rejected
+      await expect(service.fileInfo(key, 'old-file')).rejects.toThrow(/not in this conversation/)
+      expect(host.dotFileInfo).not.toHaveBeenCalled()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('respects the server denying Dot access to an eligible Plus account', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dot-plus-'))
     const host = {

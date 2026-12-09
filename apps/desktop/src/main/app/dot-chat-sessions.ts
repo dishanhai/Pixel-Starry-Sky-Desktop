@@ -435,6 +435,10 @@ export class DotChatSessions {
       },
       signal,
     )
+    signal?.throwIfAborted()
+    const current = this.entry(key)
+    if (current.account !== entry.account || current.id !== entry.id || current.threadId !== entry.threadId)
+      throw new Error('Saved Dot unavailable; refresh the Dot list')
     if (!options.before && !options.overviewOnly)
       this.track(
         entry,
@@ -450,7 +454,7 @@ export class DotChatSessions {
     for (const file of data.overview?.roomOutputs ?? []) if (file.fileId) known.add(file.fileId)
     while (known.size > 2000) known.delete(known.values().next().value!)
     this.knownFiles.set(key, known)
-    return { ...data, entry: { ...entry, ...data.overview?.profile } }
+    return { ...data, entry: { ...current, ...data.overview?.profile } }
   }
 }
 

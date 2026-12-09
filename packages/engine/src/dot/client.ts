@@ -96,6 +96,9 @@ export interface DotOverview {
   environment: { status: string; capabilities: { type: string; status: string }[] } | null
   activity: { id: string; title: string; status: string }[] | null
   tasks: { id: string; title: string; status: string }[] | null
+  /** Summary feed failure only. A missing optional feed is null without a read error. */
+  activityReadError?: string
+  tasksReadError?: string
   errors: string[]
   scheduledActivity?: DotScheduledActivity[] | null
   scheduledActivityError?: string
@@ -138,8 +141,11 @@ function attachmentOf(value: unknown): DotAttachment {
 
 const WEB = 'https://chatgpt.com/backend-api'
 const CLOUD = 'https://codex-cloud-backend.chatgpt.com'
+const INVALID_RESPONSE = 'Dot protocol identity or response changed'
+const SIGN_IN_REQUIRED = 'Sign in to ChatGPT with Codex to use Dot'
+const ACCOUNT_CHANGED = 'ChatGPT account changed; start a new Dot conversation'
 function invalid(): never {
-  throw new Error('Dot protocol identity or response changed')
+  throw new Error(INVALID_RESPONSE)
 }
 const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : invalid()
@@ -188,7 +194,7 @@ export class DotClient {
   private async credentials(signal?: AbortSignal): Promise<DotCredentials> {
     const c = await this.options.credentials(signal)
     signal?.throwIfAborted()
-    if (!c?.accessToken || !c.accountId || !c.accountUserId) throw new Error('Sign in to ChatGPT with Codex to use Dot')
+    if (!c?.accessToken || !c.accountId || !c.accountUserId) throw new Error(SIGN_IN_REQUIRED)
     return c
   }
 
@@ -205,7 +211,7 @@ export class DotClient {
   private async authHeaders(connection?: DotConnection, signal?: AbortSignal): Promise<Record<string, string>> {
     const c = await this.credentials(signal)
     if (connection && (connection.account !== c.accountId || connection.user !== c.accountUserId))
-      throw new Error('ChatGPT account changed; start a new Dot conversation')
+      throw new Error(ACCOUNT_CHANGED)
     return {
       Authorization: `Bearer ${c.accessToken}`,
       'ChatGPT-Account-Id': c.accountId,
@@ -514,33 +520,39 @@ export class DotClient {
   async overview(dot: DotIdentity, signal?: AbortSignal, includeRoom = false): Promise<DotOverview> {
     const connection = this.connection(dot)
     const path = `/tbo/${encodeURIComponent(dot.id)}`
-    const errors: string[] = []
     const read = async <T>(
       route: string,
       parse: (data: Record<string, unknown>) => T,
       optional = false,
-    ): Promise<T | null> => {
+    ): Promise<{ value: T | null; error?: string }> => {
       try {
-        return parse(object(await this.request(route, signal, undefined, false, connection)))
+        return { value: parse(object(await this.request(route, signal, undefined, false, connection))) }
       } catch (error) {
         signal?.throwIfAborted()
-        // Activity/task endpoints are optional on some deployments. A missing list is not a conversation error.
-        if (optional && error instanceof DotHttpError && error.status === 404) return null
-        errors.push(error instanceof Error ? error.message : 'Dot status unavailable')
-        return null
+        // These are optional summary feeds, not the native Work Projects list.
+        if (optional && error instanceof DotHttpError && error.status === 404) return { value: null }
+        const publicError =
+          error instanceof DotHttpError ||
+          (error instanceof Error &&
+            [NETWORK_FAILED, INVALID_RESPONSE, SIGN_IN_REQUIRED, ACCOUNT_CHANGED].includes(error.message))
+            ? error.message
+            : 'Dot status unavailable'
+        return { value: null, error: publicError }
       }
     }
     const rows = (data: Record<string, unknown>) => {
       if (!Array.isArray(data.data)) invalid()
-      return data.data
+      const records = data.data
         .map(object)
-        .filter(item => typeof item.id === 'string')
+        .filter(item => typeof item.id === 'string' && item.id.trim())
         .map(item => ({
           id: string(item.id),
           title: typeof item.title === 'string' ? item.title : typeof item.name === 'string' ? item.name : '',
           status:
             typeof item.status === 'string' ? item.status : typeof item.state === 'string' ? item.state : 'unknown',
         }))
+      if (data.data.length && !records.length) invalid()
+      return records
     }
     const [environment, activity, tasks, content, schedules] = await Promise.all([
       read(`${path}/environment/status`, data => ({
@@ -566,7 +578,17 @@ export class DotClient {
           )
         : undefined,
     ])
-    return { profile: this.profiles.get(dot)!, environment, activity, tasks, errors, ...content, ...schedules }
+    return {
+      profile: this.profiles.get(dot)!,
+      environment: environment.value,
+      activity: activity.value,
+      tasks: tasks.value,
+      ...(activity.error ? { activityReadError: activity.error } : {}),
+      ...(tasks.error ? { tasksReadError: tasks.error } : {}),
+      errors: [environment.error, activity.error, tasks.error].filter(error => error !== undefined),
+      ...content,
+      ...schedules,
+    }
   }
 
   async messages(dot: DotIdentity, after = '', signal?: AbortSignal): Promise<DotMessage[]> {
