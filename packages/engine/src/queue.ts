@@ -50,7 +50,8 @@ export function messageInput(
     throw new Error('排队消息的引擎无效')
   const engine = s.engine ?? record.nextEngine ?? record.engine
   return {
-    text: v.text.trim(),
+    // Dot verifies the room echo against the exact submitted body, including whitespace.
+    text: engine === 'dot' ? v.text : v.text.trim(),
     clientMessageId: v.clientMessageId,
     ...(attachments.length ? { attachments } : {}),
     ...(files.length ? { files } : {}),
