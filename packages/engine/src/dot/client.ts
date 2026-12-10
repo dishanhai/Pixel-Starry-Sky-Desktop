@@ -167,6 +167,12 @@ export function dotRetryable(error: unknown): boolean {
   return error instanceof Error && error.message === NETWORK_FAILED
 }
 
+export class DotNotSentError extends Error {}
+export const dotNotSent = (error: unknown): DotNotSentError =>
+  error instanceof DotNotSentError
+    ? error
+    : new DotNotSentError(error instanceof Error ? error.message : 'Dot message was not sent', { cause: error })
+
 export const dotTextRejected = (error: unknown): boolean => error instanceof DotHttpError && error.status === 413
 
 function message(value: unknown): DotMessage {
@@ -226,7 +232,10 @@ export class DotClient {
     cloud = false,
     connection?: DotConnection,
   ): Promise<unknown> {
-    const headers = await this.authHeaders(connection, signal)
+    const headers = await this.authHeaders(connection, signal).catch(error => {
+      if (body !== undefined) throw dotNotSent(error)
+      throw error
+    })
     const multipart = body instanceof FormData
     if (!multipart) headers['Content-Type'] = 'application/json'
     if (cloud) headers['X-OpenAI-Product-Sku'] = 'unknown'
@@ -625,7 +634,7 @@ export class DotClient {
     signal?: AbortSignal,
     fileIds: string[] = [],
   ): Promise<DotMessage> {
-    if (text.length > DOT_TEXT_LIMIT) throw new Error('Dot message exceeds the desktop text limit')
+    if (text.length > DOT_TEXT_LIMIT) throw new DotNotSentError('Dot message exceeds the desktop text limit')
     const connection = this.connection(dot)
     const sent = message(
       await this.request(

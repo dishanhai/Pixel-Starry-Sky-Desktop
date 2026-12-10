@@ -62,7 +62,14 @@ export function refreshDots(): Promise<void> {
         state = { ...next, loading: false, checked: !next.retryable }
       },
       error => {
-        state = { ...state, loading: false, checked: false, retryable: true, errors: [dotError(error)] }
+        state = {
+          ...state,
+          entries: state.entries.map(entry => ({ ...entry, status: 'unavailable' })),
+          loading: false,
+          checked: false,
+          retryable: true,
+          errors: [dotError(error)],
+        }
       },
     )
     .finally(() => {

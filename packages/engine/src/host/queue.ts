@@ -20,6 +20,7 @@ import {
   viaGateway,
 } from '@pixelsky/protocol'
 import { messageInput, queueSettings, sameQueueSettings } from '../queue'
+import { DotNotSentError } from '../dot/client'
 import { ENGINES } from '../registry'
 import { blockedDelay, connectionKind, LIMIT_MAX_TRIES, limitDelay, reconnectDelay, reconnectLimit } from '../retry'
 import type { HostContext, Runtime } from './context'
@@ -624,6 +625,10 @@ export class HostQueue {
         await rt.session.steer(text, item.id, item.attachments, audio ? audioFiles(item.files) : undefined)
       }
     } catch (err) {
+      if (dot && err instanceof DotNotSentError) {
+        this.changeQueue(id, queueId, { status: 'failed', mode: 'normal', error: err.message })
+        throw err
+      }
       this.changeQueue(id, queueId, { status: 'uncertain', error: `引导交付结果待核对：${(err as Error).message}` })
       rt.snapshot = { ...rt.snapshot, queuePaused: true }
       this.publishQueue(id)

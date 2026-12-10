@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { EngineEvent, SessionRecord } from '@pixelsky/protocol'
 import type { SessionContext } from '../src/adapter'
-import { DotSession } from '../src/dot/session'
+import { DotSession, type DotSessionOptions } from '../src/dot/session'
+import { DotNotSentError } from '../src/dot/client'
 import type { DotClient, DotIdentity, DotMessage } from '../src/dot/client'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -15,7 +16,7 @@ const reply: DotMessage = {
   content: { text: 'Done' },
 }
 
-function setup() {
+function setup(options: DotSessionOptions = {}) {
   const events: EngineEvent[] = []
   const client = {
     discover: vi.fn().mockResolvedValue(dot),
@@ -35,6 +36,7 @@ function setup() {
   const session = new DotSession(client as unknown as DotClient, ctx, {
     pollMs: 1,
     retryMs: [1, 1],
+    ...options,
   })
   return { session, events, client, ctx }
 }
@@ -200,14 +202,20 @@ describe('Dot session', () => {
     await session.close()
   })
 
-  it('gives up after the retries run out, and does not retry errors that retrying cannot fix', async () => {
-    const down = setup()
+  it('keeps a confirmed turn across a temporary disconnect but does not retry an identity error', async () => {
+    const release = vi.fn()
+    const down = setup({ firstReplyCheckMs: 20, acquire: () => release })
     down.client.messages.mockRejectedValue(new Error('Dot network request failed'))
-    down.session.send('hello', 'turn', 'user')
-    await vi.waitFor(() => expect(completed(down.events)).toHaveLength(1))
-    expect(completed(down.events)[0]).toMatchObject({ outcome: 'failed', error: 'Dot network request failed' })
-    expect(down.client.messages).toHaveBeenCalledTimes(3)
-    await down.session.close()
+    try {
+      down.session.send('hello', 'turn', 'user')
+      await vi.waitFor(() => expect(down.client.messages.mock.calls.length).toBeGreaterThanOrEqual(3))
+      expect(completed(down.events)).toEqual([])
+      expect(release).not.toHaveBeenCalled()
+      down.client.messages.mockResolvedValue([reply])
+      await vi.waitFor(() => expect(completed(down.events)).toHaveLength(1))
+      expect(completed(down.events)[0]).toMatchObject({ outcome: 'completed' })
+      expect(down.client.send).toHaveBeenCalledOnce()
+    } finally { await down.session.close() }
 
     const changed = setup()
     changed.client.messages.mockRejectedValue(new Error('Dot protocol identity or response changed'))
@@ -273,7 +281,7 @@ describe('Dot session', () => {
     expect(completed(events)[0]).toMatchObject({ outcome: 'completed', error: null })
   })
 
-  it('回复后忙满上限：按完成结束并提示去 ChatGPT 跟进', async () => {
+  it('mentions a long running Dot without releasing the room until native activity stops', async () => {
     const events: EngineEvent[] = []
     const client = {
       discover: vi.fn().mockResolvedValue(dot),
@@ -286,16 +294,23 @@ describe('Dot session', () => {
       setEngineSessionId: vi.fn(),
       emit: (event: EngineEvent) => events.push(event),
     } as unknown as SessionContext
-    const session = new DotSession(client as unknown as DotClient, ctx, { pollMs: 1, busyTimeoutMs: 100 })
-    session.send('hello', 'turn', 'user')
-    await vi.waitFor(() => expect(completed(events)).toHaveLength(1), { timeout: 3000 })
-    expect(completed(events)[0]).toMatchObject({ outcome: 'completed', error: null })
-    expect(events).toContainEqual(
+    const release = vi.fn()
+    const session = new DotSession(client as unknown as DotClient, ctx, { pollMs: 1, busyTimeoutMs: 15, acquire: () => release })
+    try {
+      session.send('hello', 'turn', 'user')
+      await vi.waitFor(() => expect(events).toContainEqual(
       expect.objectContaining({
         type: 'item_completed',
         item: expect.objectContaining({ text: 'Dot is still working; follow up in ChatGPT' }),
       }),
-    )
+      ))
+      expect(completed(events)).toHaveLength(0)
+      expect(release).not.toHaveBeenCalled()
+      client.activity.mockResolvedValue('idle')
+      await vi.waitFor(() => expect(completed(events)).toHaveLength(1))
+      expect(completed(events)[0]).toMatchObject({ outcome: 'completed', error: null })
+      expect(release).toHaveBeenCalledOnce()
+    } finally { await session.close() }
   })
 
   it('keeps waiting silently after one minute and accepts a late reply without resending', async () => {
@@ -326,6 +341,53 @@ describe('Dot session', () => {
       now.mockRestore()
       await session.close()
     }
+  })
+
+  it('checks a delivered message with no first reply for a confirmed remote fault', async () => {
+    const { session, events, client } = setup({ firstReplyCheckMs: 12 })
+    client.messages.mockResolvedValue([])
+    client.activity.mockResolvedValue('systemError')
+    try {
+      session.send('hello', 'turn', 'user')
+      await vi.waitFor(() => expect(completed(events)).toHaveLength(1))
+      expect(completed(events)[0]).toMatchObject({ outcome: 'failed', error: expect.stringContaining('received your message') })
+      expect(events).toContainEqual({ type: 'input_ack', id: 'user', state: 'consumed' })
+      expect(client.send).toHaveBeenCalledOnce()
+    } finally { await session.close() }
+  })
+
+  it('requires two separated idle checks and keeps the lease on active, unknown or waiting states', async () => {
+    const release = vi.fn()
+    const { session, events, client } = setup({ firstReplyCheckMs: 8, acquire: () => release })
+    client.messages.mockResolvedValue([])
+    client.activity.mockResolvedValue('active').mockResolvedValueOnce('idle').mockResolvedValueOnce('notLoaded').mockResolvedValueOnce('waiting')
+    try {
+      session.send('hello', 'turn', 'user')
+      await vi.waitFor(() => expect(client.activity.mock.calls.length).toBeGreaterThanOrEqual(4))
+      expect(completed(events)).toHaveLength(0)
+      expect(release).not.toHaveBeenCalled()
+      client.activity.mockResolvedValue('idle')
+      await vi.waitFor(() => expect(completed(events)).toHaveLength(1))
+      expect(completed(events)[0]).toMatchObject({ outcome: 'failed', error: expect.stringContaining('without a visible reply') })
+      expect(events).toContainEqual({ type: 'input_ack', id: 'user', state: 'consumed' })
+      expect(client.send).toHaveBeenCalledOnce()
+      expect(release).toHaveBeenCalledOnce()
+    } finally { await session.close() }
+  })
+
+  it('does not label a guidance attachment preflight failure as an ambiguous send', async () => {
+    const { session, events, client } = setup()
+    client.messages.mockResolvedValue([])
+    try {
+      session.send('first', 'turn', 'initial')
+      await vi.waitFor(() => expect(client.messages).toHaveBeenCalled())
+      await expect(session.steer('message', 'guided', undefined, [
+        { id: 'file', name: 'fixture.png', bytes: 8, encoding: 'utf-8', lines: 0, text: '' },
+      ])).rejects.toBeInstanceOf(DotNotSentError)
+      expect(client.send).toHaveBeenCalledOnce()
+      expect(client.upload).not.toHaveBeenCalled()
+      expect(events.some(e => e.type === 'input_ack' && e.id === 'guided')).toBe(false)
+    } finally { await session.close() }
   })
 
   it('close aborts pending reads and completes a turn exactly once', async () => {

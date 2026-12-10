@@ -1,8 +1,8 @@
 import { nativeImage } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
-import { rmSync } from 'node:fs'
+import { lstatSync, readdirSync, rmSync } from 'node:fs'
 import { mkdir, open, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, isAbsolute, join, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { DOT_FILE_LIMIT, dotRetryable } from '@pixelsky/engine'
 import type { EngineHost } from '@pixelsky/engine'
 import type { FileAttachment, SessionSnapshot } from '@pixelsky/protocol'
@@ -16,6 +16,9 @@ import { readWindowFile, mergeWindowFile } from './windowFile'
 export const DOT_POLL_SKIP_MS = 50_000
 /** 粘贴进来的内容按 base64 传：20 MiB 对应的长度上限 */
 const BASE64_LIMIT = Math.ceil(DOT_FILE_LIMIT / 3) * 4
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
+
+const unavailableEntry = (entry: DotEntry): DotEntry => ({ ...entry, status: 'unavailable' })
 
 /** 只保存账号引用与 Dot 身份。登录、凭据及刷新全部交给引擎的 Codex 账号库。 */
 export class DotChatSessions {
@@ -44,12 +47,6 @@ export class DotChatSessions {
     private readonly now: () => number = Date.now,
   ) {
     this.file = join(root, 'dot-chats.json')
-    // 上次运行留下的粘贴临时文件：没发出去的已经没用了
-    try {
-      rmSync(this.uploads(), { recursive: true, force: true })
-    } catch {
-      /* 删不掉就留着，下次再删 */
-    }
     const saved = readWindowFile(this.file)
     if (Array.isArray(saved.entries))
       this.entries = saved.entries.filter(
@@ -57,7 +54,7 @@ export class DotChatSessions {
           !!v &&
           typeof v === 'object' &&
           ['key', 'account', 'accountName', 'id', 'threadId', 'name', 'status'].every(k => typeof v[k] === 'string'),
-      )
+      ).map(unavailableEntry)
     if (saved.sessions && typeof saved.sessions === 'object')
       this.sessions = Object.fromEntries(
         Object.entries(saved.sessions).filter(([, id]) => typeof id === 'string'),
@@ -66,6 +63,27 @@ export class DotChatSessions {
       this.seen = Object.fromEntries(
         Object.entries(saved.seen).filter(([, at]) => typeof at === 'number' && Number.isFinite(at)),
       ) as Record<string, number>
+    this.sweepUploads()
+  }
+  private queuedUploadDirs(): Set<string> {
+    const root = this.uploads()
+    return new Set(this.host.dotQueuedAttachmentPaths().flatMap(path => {
+      const [dir] = relative(root, path).split(sep)
+      return dir && UUID.test(dir) ? [dir.toLowerCase()] : []
+    }))
+  }
+  private sweepUploads(): void {
+    const root = this.uploads()
+    try {
+      if (!lstatSync(root).isDirectory()) return
+      const keep = this.queuedUploadDirs()
+      for (const entry of readdirSync(root, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !UUID.test(entry.name) || keep.has(entry.name.toLowerCase())) continue
+        rmSync(join(root, entry.name), { recursive: true, force: true })
+      }
+    } catch {
+      // If a queue cannot be inspected, leave its possible data for a later sweep.
+    }
   }
   private uploads(): string {
     return join(this.root, 'dot-uploads')
@@ -89,7 +107,17 @@ export class DotChatSessions {
     }))
   }
   private async refresh(): Promise<DotCatalogState> {
-    const { accounts, current, defaultHidden } = await this.host.accounts('codex')
+    let accountList: Awaited<ReturnType<EngineHost['accounts']>>
+    try {
+      accountList = await this.host.accounts('codex')
+    } catch {
+      this.entries = this.entries.map(unavailableEntry)
+      this.eligible ||= this.entries.length > 0
+      this.retryable = true
+      this.errors = ['Dot account verification temporarily unavailable']
+      return this.state()
+    }
+    const { accounts, current, defaultHidden } = accountList
     const candidates = accounts.filter(a => a.status !== 'expired' && (!a.plan || supportsChatGptDot(a.plan)))
     // A failed startup probe can cache an empty account list. The credential reader uses its own live RPC.
     if (!defaultHidden && current === DEFAULT_ACCOUNT && !accounts.some(a => a.id === DEFAULT_ACCOUNT)) {
@@ -106,6 +134,7 @@ export class DotChatSessions {
       } catch {
         retryable = true
         errors.push('Dot account verification temporarily unavailable')
+        entries.push(...this.entries.filter(e => e.account === account.id).map(unavailableEntry))
         continue
       }
       eligible = true
@@ -121,12 +150,13 @@ export class DotChatSessions {
           entries.push({ ...profile, key, account: account.id, accountName })
         }
       } catch (error) {
-        retryable ||= dotRetryable(error)
+        const retry = dotRetryable(error)
+        retryable ||= retry
         errors.push(error instanceof Error ? error.message : 'Dot unavailable')
-        entries.push(...this.entries.filter(e => e.account === account.id).map(e => ({ ...e, status: 'unavailable' })))
+        if (retry) entries.push(...this.entries.filter(e => e.account === account.id).map(unavailableEntry))
       }
     }
-    this.eligible = eligible || (retryable && this.eligible)
+    this.eligible = eligible || (retryable && (this.eligible || entries.length > 0))
     this.retryable = retryable
     if (this.knownFiles.size) {
       // A stable catalog key does not let a replaced root reuse the old attachment allowlist.
@@ -148,6 +178,12 @@ export class DotChatSessions {
     if (!entry) throw new Error('Saved Dot unavailable; refresh the Dot list')
     return entry
   }
+  private connectedEntry(key: string): DotEntry {
+    const entry = this.entry(key)
+    if (entry.status === 'unavailable') throw new Error('Dot connection temporarily unavailable; refresh the Dot list')
+    return entry
+  }
+
   snapshot(key: string): SessionSnapshot {
     const entry = this.entry(key)
     const id = this.sessions[key]
@@ -159,6 +195,7 @@ export class DotChatSessions {
       record.dot.threadId === entry.threadId
     )
       return this.host.open(record.id)
+    this.connectedEntry(key)
     // 挂在「对话」下面（不建项目）：侧栏、看板、搜索都不列 Dot 会话，只在侧栏的 Dot 组里打开
     const created = this.host.createSession({
       projectId: CHAT_PROJECT_ID,
@@ -183,10 +220,8 @@ export class DotChatSessions {
     fileIds: unknown = [],
     requestId?: unknown,
   ): Promise<void> {
-    if (
-      requestId !== undefined &&
-      (typeof requestId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId))
-    )
+    this.connectedEntry(key)
+    if (requestId !== undefined && (typeof requestId !== 'string' || !UUID.test(requestId)))
       throw new Error('Invalid Dot request ID')
     if (typeof text !== 'string') throw new Error('Invalid Dot message')
     if (text.length > DOT_TEXT_LIMIT) throw new Error('Dot message exceeds the desktop text limit')
@@ -273,20 +308,20 @@ export class DotChatSessions {
   }
 
   async fileInfo(key: string, fileId: unknown, signal?: AbortSignal) {
-    const entry = this.entry(key)
+    const entry = this.connectedEntry(key)
     return this.host.dotFileInfo(entry.account, entry, this.knownFile(key, fileId), signal)
   }
 
   async download(key: string, fileId: unknown, signal?: AbortSignal) {
     const known = this.knownFile(key, fileId)
-    const entry = this.entry(key)
+    const entry = this.connectedEntry(key)
     return this.host.downloadDotFile(entry.account, entry, known, signal)
   }
 
   async computerOffer(key: string, offer: unknown, signal?: AbortSignal) {
     if (typeof offer !== 'string' || offer.length > 256_000 || !offer.startsWith('v=0'))
       throw new Error('Invalid Dot computer offer')
-    const entry = this.entry(key)
+    const entry = this.connectedEntry(key)
     return this.host.dotComputerOffer(entry.account, entry, offer, signal)
   }
 
@@ -294,52 +329,53 @@ export class DotChatSessions {
    * 拖进来、粘贴的文件（docs/ui/dot-optimize.md §7 #5）：有本机路径的直接登记；只有内容的（剪贴板截图）
    * 写到 <数据目录>/dot-uploads/<随机>/ 再登记，关窗口或下次启动时删
    */
-  async addFiles(key: string, raw: unknown) {
+  async addFiles(key: string, raw: unknown, signal?: AbortSignal) {
     this.entry(key)
     if (!Array.isArray(raw) || !raw.length || raw.length > 10) throw new Error('Invalid Dot file drop')
     const paths: string[] = []
-    for (const item of raw) {
-      const file = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
-      if (typeof file.path === 'string') {
-        if (!isAbsolute(file.path) || file.path.length > 4096 || file.path.includes('\0'))
-          throw new Error('Invalid Dot file drop')
-        paths.push(file.path)
-      } else if (typeof file.name === 'string' && typeof file.dataBase64 === 'string') {
-        if (file.dataBase64.length > BASE64_LIMIT) throw new Error('Dot attachment exceeds 20 MiB')
-        const dir = join(this.uploads(), randomUUID())
-        await mkdir(dir, { recursive: true })
-        const temps = this.temps.get(key) ?? new Set<string>()
-        this.temps.set(key, temps.add(dir))
-        const path = join(dir, safeFileName(basename(file.name.replaceAll('\\', '/')), 120, 'attachment'))
-        await writeFile(path, Buffer.from(file.dataBase64, 'base64'))
-        paths.push(path)
-      } else throw new Error('Invalid Dot file drop')
+    const staged: string[] = []
+    let registered: DotLocalFile[] = []
+    try {
+      for (const item of raw) {
+        signal?.throwIfAborted()
+        const file = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+        if (typeof file.path === 'string') {
+          if (!isAbsolute(file.path) || file.path.length > 4096 || file.path.includes('\0'))
+            throw new Error('Invalid Dot file drop')
+          paths.push(file.path)
+        } else if (typeof file.name === 'string' && typeof file.dataBase64 === 'string') {
+          if (file.dataBase64.length > BASE64_LIMIT) throw new Error('Dot attachment exceeds 20 MiB')
+          const dir = join(this.uploads(), randomUUID())
+          await mkdir(dir, { recursive: true })
+          staged.push(dir)
+          const path = join(dir, safeFileName(basename(file.name.replaceAll('\\', '/')), 120, 'attachment'))
+          await writeFile(path, Buffer.from(file.dataBase64, 'base64'))
+          paths.push(path)
+        } else throw new Error('Invalid Dot file drop')
+      }
+      signal?.throwIfAborted()
+      registered = await this.pickFiles(key, paths)
+      signal?.throwIfAborted()
+      if (staged.length) this.temps.set(key, new Set([...(this.temps.get(key) ?? []), ...staged]))
+      return registered
+    } catch (error) {
+      for (const file of registered) this.selected.get(key)?.delete(file.id)
+      await Promise.all(staged.map(dir => rm(dir, { recursive: true, force: true }).catch(() => undefined)))
+      throw error
     }
-    return this.pickFiles(key, paths)
   }
 
   release(key: string) {
     this.knownFiles.delete(key)
     this.selected.delete(key)
-    // Dot 忙时发的消息还排着（docs/ui/dot-optimize.md §9）：它带的粘贴文件要留到发出去，下次启动时再一起删
-    const queued = this.queuedPaths(key)
-    for (const dir of this.temps.get(key) ?? [])
-      if (!queued.some(path => path.startsWith(dir + sep)))
-        void rm(dir, { recursive: true, force: true }).catch(() => undefined)
-    this.temps.delete(key)
-  }
-
-  /** 这个 Dot 的会话里还没发出去的消息带的本机文件 */
-  private queuedPaths(key: string): string[] {
-    const id = this.sessions[key]
-    if (!id) return []
     try {
-      return (this.host.open(id).queue ?? [])
-        .filter(q => q.status === 'queued' || q.status === 'dispatching' || q.status === 'delivering')
-        .flatMap(q => (q.files ?? []).flatMap(file => (file.path ? [file.path] : [])))
+      const keep = this.queuedUploadDirs()
+      for (const dir of this.temps.get(key) ?? [])
+        if (!keep.has(basename(dir).toLowerCase())) void rm(dir, { recursive: true, force: true }).catch(() => undefined)
     } catch {
-      return []
+      // Unknown queue state is not permission to delete an attachment.
     }
+    this.temps.delete(key)
   }
 
   /**
@@ -413,7 +449,7 @@ export class DotChatSessions {
   }
 
   readReceipt(key: string, signal?: AbortSignal) {
-    const entry = this.entry(key)
+    const entry = this.connectedEntry(key)
     return this.host.readDotReceipt(entry.account, entry, signal)
   }
 
@@ -428,7 +464,7 @@ export class DotChatSessions {
     },
     signal?: AbortSignal,
   ) {
-    const entry = this.entry(key)
+    const entry = this.connectedEntry(key)
     const unreadBeforeRead = this.unread.get(key)
     const data = await this.host.readDot(
       entry.account,

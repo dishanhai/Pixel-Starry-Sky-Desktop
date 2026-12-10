@@ -167,6 +167,9 @@ const WEB_NOTICES: ReadonlySet<string> = new Set([
   'Dot needs your input in ChatGPT',
   'Dot workflow needs your input in ChatGPT',
   'Dot workflow status unavailable. Review it in ChatGPT',
+  'Dot is still working; follow up in ChatGPT',
+  'Dot received your message but returned to idle without a visible reply; check ChatGPT',
+  'Dot received your message but reported a system error; check ChatGPT',
 ])
 
 /**

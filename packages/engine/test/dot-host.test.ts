@@ -135,8 +135,8 @@ describe('Dot through EngineHost', () => {
   it.each([
     ['send', 502, 'uncertain'],
     ['send', 429, 'uncertain'],
-    ['read', 502, 'failed'],
-    ['read', 429, 'failed'],
+    ['read', 502, 'running'],
+    ['read', 429, 'running'],
   ] as const)('does not resend after a %s HTTP %i failure', async (stage, status, queueStatus) => {
     const root = mkdtempSync(join(tmpdir(), 'dot-host-failure-'))
     const request = vi.fn<typeof fetch>(async (input, init) => {
@@ -182,7 +182,7 @@ describe('Dot through EngineHost', () => {
         dot: new DotAdapter({
           fetch: request,
           credentials: () => ({ accessToken: 'token', accountId: 'account', accountUserId: 'human' }),
-          // 读取出错会重试（docs/ui/dot-optimize.md §7 #2）：试完还不行才报失败，发送始终只发一次
+          // Retrying observations must never replay the confirmed message.
           retryMs: [1, 1],
         }),
       },
@@ -193,10 +193,16 @@ describe('Dot through EngineHost', () => {
       await host.send(record.id, { text: 'hello', clientMessageId: 'failure-test' })
       await vi.waitFor(() => {
         const snapshot = host.open(record.id)
-        expect(snapshot.state).toBe('idle')
-        expect(snapshot.queuePaused).toBe(true)
         expect(snapshot.queue).toHaveLength(1)
-        expect(snapshot.queue[0]).toMatchObject({ status: queueStatus, error: `Dot HTTP ${status}` })
+        if (stage === 'read') {
+          expect(request.mock.calls.filter(([url, init]) => String(url).includes('/messages') && init?.method === 'GET').length).toBeGreaterThanOrEqual(3)
+          expect(snapshot.state).toBe('running')
+          expect(snapshot.queue[0]?.delivered).toBe(true)
+        } else {
+          expect(snapshot.state).toBe('idle')
+          expect(snapshot.queuePaused).toBe(true)
+          expect(snapshot.queue[0]).toMatchObject({ status: queueStatus, error: `Dot HTTP ${status}` })
+        }
         expect(snapshot.queue[0].reconnect).toBeUndefined()
       })
       expect(request.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
@@ -213,7 +219,7 @@ describe('Dot through EngineHost', () => {
     )
   })
 
-  it.each(['queue', 'guide', 'uncertain'] as const)('handles a busy Dot with delivery mode %s', async mode => {
+  it.each(['queue', 'guide', 'uncertain', 'not-sent'] as const)('handles a busy Dot with delivery mode %s', async mode => {
     const root = mkdtempSync(join(tmpdir(), 'dot-host-queue-'))
     // The Dot remains active until the test explicitly releases it.
     const room: { id: string; account_user_id: string; created_at: string; content: { text: string } }[] = []
@@ -288,7 +294,7 @@ describe('Dot through EngineHost', () => {
       const { queueId } = await host.send(record.id, {
         text: '保持同名',
         clientMessageId: 'follow-up',
-        ...(mode === 'guide'
+        ...(mode === 'guide' || mode === 'not-sent'
           ? {
               files: [
                 {
@@ -311,6 +317,20 @@ describe('Dot through EngineHost', () => {
         const turnId = host.open(record.id).turnId!
         await expect(host.steerQueued(record.id, queueId, 'stale-turn')).rejects.toThrow()
         expect(posted).toHaveLength(1)
+        if (mode === 'not-sent') {
+          expect(host.dotQueuedAttachmentPaths()).toEqual([file])
+          const reopened = new EngineHost({ dataDir: join(root, 'data'), emit: () => {} })
+          try {
+            // No engine session is opened: this must come from the persisted queue.
+            expect(reopened.dotQueuedAttachmentPaths()).toEqual([file])
+          } finally { await reopened.shutdown() }
+          writeFileSync(file, 'different bytes')
+          await expect(host.steerQueued(record.id, queueId, turnId)).rejects.toThrow('Dot attachment changed')
+          expect(host.open(record.id).queue.find(q => q.id === queueId)).toMatchObject({ status: 'failed', mode: 'normal' })
+          expect(host.open(record.id).queuePaused).toBe(false)
+          expect(posted).toEqual(['重做 Release 日志'])
+          return
+        }
         if (mode === 'uncertain') {
           await expect(host.steerQueued(record.id, queueId, turnId)).rejects.toThrow('Dot HTTP 502')
           expect(host.open(record.id).queue.find(q => q.id === queueId)?.status).toBe('uncertain')

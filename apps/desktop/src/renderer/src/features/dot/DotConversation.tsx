@@ -1,8 +1,7 @@
 import { dotError } from './errors'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
-  ArrowUp,
   Clock,
   ExternalLink,
   Info,
@@ -15,13 +14,11 @@ import {
   X,
 } from 'lucide-react'
 import type { SessionSnapshot, WorkflowRun } from '@pixelsky/protocol'
-import { DOT_TEXT_LIMIT } from '@pixelsky/protocol'
 import type { DotChatMessage, DotOverview, DotReadReceipt } from '@pixelsky/engine'
 import type { DotEntry, DotLocalFile } from '../../../../shared/types/dot-chat'
 import { CopyButton, IconButton, Spinner, useToast } from '@/ui'
 import { Markdown } from '@/ui/markdown/Markdown'
 import { ComposerArea } from '@/features/session/ComposerArea'
-import { CARD_STYLE } from '@/features/session/composerStyles'
 import '@/features/session/conversation.css'
 import { tr, translateMessage } from '@/i18n/core'
 import { useI18n } from '@/i18n/I18nProvider'
@@ -52,6 +49,7 @@ import { insertSpoken } from '@/features/voice/model'
 import { VoiceButton, useVoiceInput } from '@/features/voice/useVoiceInput'
 import { DotFile, isDotImage } from './DotFile'
 import { DotDraftAttachment } from './DotDraftAttachment'
+import { DotComposer, type DotDraftUpdate } from './DotComposer'
 import { DotComputer } from './DotComputer'
 import { DotConfirmation } from './DotConfirmation'
 import { DotDeliveryNotice } from './DotDeliveryNotice'
@@ -62,14 +60,6 @@ import { dotRoomKey, dotViewCache } from './viewCache'
 import { refreshDots } from './store'
 import { useDotScroll } from './useDotScroll'
 import './dot.css'
-
-function readDraft(key: string): string {
-  try {
-    return localStorage.getItem(key) ?? ''
-  } catch {
-    return ''
-  }
-}
 
 export function DotConversation({
   initialEntry,
@@ -82,9 +72,13 @@ export function DotConversation({
 }) {
   useI18n()
   const entryKey = initialEntry.key
+  const unavailable = initialEntry.status === 'unavailable'
+  const connected = useRef(!unavailable)
+  connected.current = !unavailable
   const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null)
   const current = useRef<string | null>(null)
-  const [entry, setEntry] = useState(initialEntry)
+  const [remoteEntry, setEntry] = useState<DotEntry>()
+  const entry = unavailable ? initialEntry : remoteEntry ?? initialEntry
   const [cached] = useState(() => dotViewCache.read(roomKey))
   const [history, setHistory] = useState<DotChatMessage[]>(() => cached.history?.items ?? [])
   const historyWindow = useRef(cached.history ?? { items: [], before: null, latest: undefined, readReceipt: undefined })
@@ -122,8 +116,7 @@ export function DotConversation({
   const haveHistory = useRef(!!cached.history)
   const alive = useRef(true)
   const draftKey = `pixelsky.dot.draft.${entryKey}`
-  const [text, setText] = useState(() => readDraft(draftKey))
-  const tooLong = text.length > DOT_TEXT_LIMIT
+  const setDraft = useRef<DotDraftUpdate>(null)
   const { scroller, messages, showJump, trackScroll, beforePrepend, jumpToBottom } = useDotScroll(
     roomKey,
     active && !computer,
@@ -178,7 +171,7 @@ export function DotConversation({
   const web = dotWebUrl(entry?.id)
   const name = entry?.name ?? tr('dot.yourDot')
 
-  const insertDraft = (value: string): void => setText(draft => (draft ? draft + '\n' + value : value))
+  const insertDraft = (value: string): void => setDraft.current?.(draft => (draft ? draft + '\n' + value : value))
   const addReference = (): void => {
     const url = chatGptReference(reference ?? '')
     if (!url) return setError(tr('dot.add.invalidReference'))
@@ -190,7 +183,7 @@ export function DotConversation({
 
   const receiptReading = useRef(false)
   const refreshReadReceipt = useCallback(async () => {
-    if (receiptReading.current || !visible.current || document.visibilityState !== 'visible') return
+    if (!connected.current || receiptReading.current || !visible.current || document.visibilityState !== 'visible') return
     const { items, readReceipt } = historyWindow.current
     const lastSent = items.findLast(item => item.role === 'user')
     if (!lastSent || (readReceipt?.updatedAt !== undefined && readReceipt.readThroughAt >= lastSent.createdAt)) return
@@ -212,6 +205,7 @@ export function DotConversation({
   }, [entryKey, roomKey])
   const readRemote = useCallback(
     async (options: { before?: string; catchUp?: boolean } = {}) => {
+      if (!connected.current) return
       if (network.current) {
         if (options.catchUp) catchUpPending.current = true
         return
@@ -265,7 +259,7 @@ export function DotConversation({
     [entryKey, roomKey, refreshReadReceipt, beforePrepend],
   )
   const readOverview = useCallback(async () => {
-    if (overviewReading.current) return
+    if (!connected.current || overviewReading.current) return
     overviewReading.current = true
     setOverviewLoading(true)
     try {
@@ -293,11 +287,17 @@ export function DotConversation({
   const visible = useRef(active)
   visible.current = active
   const wasActive = useRef(active)
+  const wasUnavailable = useRef(unavailable)
   useEffect(() => {
-    if (!active) setComputer(false)
-    else if (!wasActive.current) void remote.current({ catchUp: true })
+    if (!active || unavailable) setComputer(false)
+    else if (!wasActive.current || wasUnavailable.current) {
+      void refreshSnapshot.current()
+      void remote.current({ catchUp: true })
+      void readOverview()
+    }
     wasActive.current = active
-  }, [active])
+    wasUnavailable.current = unavailable
+  }, [active, unavailable, readOverview])
 
   useEffect(() => {
     alive.current = true
@@ -360,10 +360,9 @@ export function DotConversation({
     }
     refreshSnapshot.current = refresh
     const off = window.pixelsky?.engine.onEvent(e => {
-      if (e.kind !== 'session' || (current.current && e.sessionId !== current.current)) return
+      if (!visible.current || !connected.current || e.kind !== 'session' || e.sessionId !== current.current) return
       void refresh()
-      if (e.sessionId !== current.current) return
-      if (visible.current && document.visibilityState === 'visible' && dotEventHasNewMessage(e.event))
+      if (document.visibilityState === 'visible' && dotEventHasNewMessage(e.event))
         void remote.current({ catchUp: true })
       if (e.event.type === 'turn_completed') {
         void remote.current({ catchUp: true })
@@ -376,13 +375,6 @@ export function DotConversation({
       off?.()
     }
   }, [entryKey, roomKey, readOverview])
-  useEffect(() => {
-    try {
-      localStorage.setItem(draftKey, text)
-    } catch {
-      /* 保留内存草稿 */
-    }
-  }, [draftKey, text])
   const addThumbs = (made: Record<string, string>): void => {
     Object.assign(thumbUrls.current, made)
     setThumbs({ ...thumbUrls.current })
@@ -404,14 +396,6 @@ export function DotConversation({
     },
     [],
   )
-  // 输入框一行起，跟着内容增高（语音、点建议、发送后清空也要重算）
-  useLayoutEffect(() => {
-    const el = area.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${Math.min(192, el.scrollHeight)}px`
-    // 从电脑页切回来、开关详情栏后宽度变了，也要重算
-  }, [text, computer, details])
   useEffect(() => {
     if (!menu) return
     const close = (event: KeyboardEvent) => {
@@ -425,12 +409,17 @@ export function DotConversation({
   }, [menu])
 
   const retry = () => {
+    if (!connected.current) {
+      void refreshDots()
+      return
+    }
     void refreshSnapshot.current()
     void remote.current()
     void readOverview()
   }
   // Dot 正在回复时也能发，消息排队、忙完自动发出（docs/ui/dot-optimize.md §9）
-  const { busy, replying, uncertain, queued, failed, pending } = dotComposerState(snapshot, { sending, resolving })
+  const { busy: composerBusy, replying, uncertain, queued, failed, pending } = dotComposerState(snapshot, { sending, resolving })
+  const busy = unavailable || composerBusy
   const waitingSince = snapshot?.flags.dotReplyWaitingSince
   const [elapsedSince, setElapsedSince] = useState<number | undefined>(undefined)
   useEffect(() => {
@@ -468,8 +457,8 @@ export function DotConversation({
       .then(() => refreshSnapshot.current())
       .catch(e => setError(dotError(e)))
   }
-  const send = async (): Promise<void> => {
-    if (!snapshot || (!text.trim() && !files.length) || busy || picking || tooLong) return
+  const send = async (text: string): Promise<boolean> => {
+    if (!snapshot || !connected.current) return false
     setSending(true)
     setError('')
     const id = crypto.randomUUID()
@@ -492,14 +481,15 @@ export function DotConversation({
         files.map(f => f.id),
         id,
       )
-      setText(current => (current === text ? '' : current))
       // Dot 正在忙时这条进了队列，不会马上有会话事件：主动刷新一次，排队卡片立刻出来
       void refreshSnapshot.current()
       const sentIds = new Set(files.map(file => file.id))
       setFiles(current => current.filter(file => !sentIds.has(file.id)))
+      return true
     } catch (e) {
       setLocalSends(current => current.filter(item => item.id !== id))
       setError(dotError(e))
+      return false
     } finally {
       setSending(false)
     }
@@ -534,10 +524,10 @@ export function DotConversation({
   const voice = useVoiceInput({
     onText: spoken => {
       const el = area.current
-      const from = el?.selectionStart ?? text.length
-      const to = el?.selectionEnd ?? from
-      setText(
-        current => insertSpoken(current, Math.min(from, current.length), Math.min(to, current.length), spoken).text,
+      const start = el?.selectionStart
+      const end = el?.selectionEnd
+      setDraft.current?.(current =>
+        insertSpoken(current, start ?? current.length, end ?? current.length, spoken).text,
       )
     },
     onError: message => setError(message ?? ''),
@@ -684,7 +674,8 @@ export function DotConversation({
           label={tr('dot.computer')}
           size={32}
           iconSize={17}
-          active={computer}
+          active={computer && !unavailable}
+          disabled={unavailable}
           onClick={() => setComputer(v => !v)}
         />
         <IconButton
@@ -698,7 +689,7 @@ export function DotConversation({
         />
       </header>
       <div className="dot-body">
-        <div className="dot-chat-column" hidden={computer}>
+        <div className="dot-chat-column" hidden={computer && !unavailable}>
           <div
             ref={scroller}
             className="dot-message-scroll conversation-scroller selectable"
@@ -743,7 +734,7 @@ export function DotConversation({
                         className="dot-suggestion"
                         onClick={() => {
                           // 填进输入框，不自动发；已经写了东西就不动它
-                          setText(current => (current.trim() ? current : tr(`dot.suggest.${id}.fill`)))
+                          setDraft.current?.(current => (current.trim() ? current : tr(`dot.suggest.${id}.fill`)))
                           area.current?.focus()
                         }}
                       >
@@ -927,7 +918,7 @@ export function DotConversation({
                           queueAction(async () => {
                             await window.pixelsky!.engine.cancelQueued(snapshot.record.id, item.id)
                             // 撤回的文字放回输入框（已经在写别的就不覆盖）；附件要重新选
-                            setText(current => (current.trim() ? current : item.text))
+                            setDraft.current?.(current => (current.trim() ? current : item.text))
                           })
                         }
                       >
@@ -945,163 +936,139 @@ export function DotConversation({
                 {tr('dot.jumpBottom')}
               </button>
             )}
-            <form
-              className="dot-composer-form"
-              onSubmit={e => {
-                e.preventDefault()
-                void send()
-              }}
-            >
-              {(error || snapshotError || serverError) && (
-                <div role="alert" className="dot-note mb-2" data-level="error">
-                  <TriangleAlert size={14} className="dot-note-icon" />
-                  <span className="min-w-0 flex-1">{translateMessage(error || snapshotError || serverError)}</span>
-                  <button type="button" className="dot-small-button" disabled={reading} onClick={retry}>
-                    {tr('modelChannels.action.retry')}
-                  </button>
-                </div>
-              )}
-              {uncertain.map(item => (
-                <DotDeliveryNotice
-                  key={item.id}
-                  text={item.text}
-                  files={item.files?.map(file => file.name)}
-                  error={item.error ? dotError(item.error) : undefined}
-                  web={web}
-                  busy={resolving}
-                  onResolve={() => {
-                    setResolving(true)
-                    void window
-                      .pixelsky!.engine.cancelQueued(snapshot!.record.id, item.id)
-                      .then(() => refreshSnapshot.current())
-                      .catch(e => setError(dotError(e)))
-                      .finally(() => setResolving(false))
+            <DotComposer
+              draftKey={draftKey}
+              updateDraft={setDraft}
+              area={area}
+              name={name}
+              blocked={busy || picking}
+              hasFiles={files.length > 0}
+              onPasteFiles={addDropped}
+              onSend={send}
+              voice={<VoiceButton voice={voice} size={32} />}
+              add={
+                <button
+                  type="button"
+                  className="dot-icon-button"
+                  aria-label={tr('dot.add')}
+                  title={tr('dot.add')}
+                  aria-haspopup="menu"
+                  aria-expanded={!!addMenu}
+                  disabled={picking}
+                  onClick={e => {
+                    const rect = e.currentTarget.getBoundingClientRect()
+                    setAddMenu({ x: rect.left, y: rect.top - 100 })
                   }}
-                />
-              ))}
-              {failed.map(item => (
-                <div key={item.id} role="alert" className="dot-note mb-2 flex-wrap" data-level="error">
-                  <TriangleAlert size={14} className="dot-note-icon" />
-                  <div className="min-w-0 flex-1 basis-64">
-                    <p>{tr('dot.queue.failed')}</p>
-                    {item.error && <p className="text-fg-muted">{dotError(item.error)}</p>}
-                    {item.text && <p className="max-h-24 overflow-auto whitespace-pre-wrap break-words text-fg-muted">{item.text}</p>}
-                  </div>
-                  {item.text && <CopyButton text={item.text} />}
-                  <button
-                    type="button"
-                    className="dot-small-button"
-                    onClick={() => queueAction(() => window.pixelsky!.engine.dismissQueued(snapshot!.record.id, item.id))}
-                  >
-                    {tr('dot.dismissFailed')}
-                  </button>
-                </div>
-              ))}
-              {tooLong && <p role="alert" className="dot-note mb-2" data-level="error">{tr('dot.textTooLong')}</p>}
-              <div className={`${CARD_STYLE} dot-composer`}>
-                {!!files.length && (
-                  <div className="dot-pending-files" aria-label={tr('dot.pendingFiles')}>
-                    {files.map(file => (
-                      <DotDraftAttachment
-                        key={file.id}
-                        entryKey={entryKey}
-                        file={file}
-                        thumbnail={thumbs[file.id]}
-                        open={previewingFile === file.id}
-                        onPreview={open => setPreviewingFile(open ? file.id : null)}
-                        onRemove={() => {
-                          setPreviewingFile(current => (current === file.id ? null : current))
-                          setFiles(current => current.filter(f => f.id !== file.id))
-                        }}
-                      />
-                    ))}
-                  </div>
-                )}
-                {reference !== null && (
-                  <div className="mb-2 flex items-center gap-2">
-                    <input
-                      autoFocus
-                      className="min-w-0 flex-1 rounded-md border border-line bg-surface px-2 py-1.5 text-list outline-none focus:border-accent-line"
-                      value={reference}
-                      placeholder={tr('dot.add.referenceHint')}
-                      aria-label={tr('dot.add.reference')}
-                      onChange={e => setReference(e.target.value)}
-                      onKeyDown={e => {
-                        if (e.key === 'Escape') {
-                          setReference(null)
-                          area.current?.focus()
-                        }
-                        if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
-                        e.preventDefault()
-                        addReference()
+                >
+                  {picking ? <Spinner /> : <Plus size={19} />}
+                </button>
+              }
+              notices={
+                <>
+                  {(unavailable || error || snapshotError || serverError) && (
+                    <div role="alert" className="dot-note mb-2" data-level="error">
+                      <TriangleAlert size={14} className="dot-note-icon" />
+                      <span className="min-w-0 flex-1">
+                        {unavailable ? tr('dot.connectionWaiting') : translateMessage(error || snapshotError || serverError)}
+                      </span>
+                      <button type="button" className="dot-small-button" disabled={reading} onClick={retry}>
+                        {tr('modelChannels.action.retry')}
+                      </button>
+                    </div>
+                  )}
+                  {uncertain.map(item => (
+                    <DotDeliveryNotice
+                      key={item.id}
+                      text={item.text}
+                      files={item.files?.map(file => file.name)}
+                      error={item.error ? dotError(item.error) : undefined}
+                      web={web}
+                      busy={resolving}
+                      onResolve={() => {
+                        setResolving(true)
+                        void window
+                          .pixelsky!.engine.cancelQueued(snapshot!.record.id, item.id)
+                          .then(() => refreshSnapshot.current())
+                          .catch(e => setError(dotError(e)))
+                          .finally(() => setResolving(false))
                       }}
                     />
-                    <button type="button" className="dot-small-button" onClick={addReference}>
-                      {tr('dot.add')}
-                    </button>
-                    <button
-                      type="button"
-                      className="dot-icon-button"
-                      aria-label={tr('dot.closeDetails')}
-                      onClick={() => setReference(null)}
-                    >
-                      <X size={16} />
-                    </button>
-                  </div>
-                )}
-                <div className="dot-composer-line">
+                  ))}
+                  {failed.map(item => (
+                    <div key={item.id} role="alert" className="dot-note mb-2 flex-wrap" data-level="error">
+                      <TriangleAlert size={14} className="dot-note-icon" />
+                      <div className="min-w-0 flex-1 basis-64">
+                        <p>{tr('dot.queue.failed')}</p>
+                        {item.error && <p className="text-fg-muted">{dotError(item.error)}</p>}
+                        {item.text && <p className="max-h-24 overflow-auto whitespace-pre-wrap break-words text-fg-muted">{item.text}</p>}
+                      </div>
+                      {item.text && <CopyButton text={item.text} />}
+                      <button
+                        type="button"
+                        className="dot-small-button"
+                        onClick={() => queueAction(() => window.pixelsky!.engine.dismissQueued(snapshot!.record.id, item.id))}
+                      >
+                        {tr('dot.dismissFailed')}
+                      </button>
+                    </div>
+                  ))}
+                </>
+              }
+            >
+              {!!files.length && (
+                <div className="dot-pending-files" aria-label={tr('dot.pendingFiles')}>
+                  {files.map(file => (
+                    <DotDraftAttachment
+                      key={file.id}
+                      entryKey={entryKey}
+                      file={file}
+                      thumbnail={thumbs[file.id]}
+                      open={previewingFile === file.id}
+                      onPreview={open => setPreviewingFile(open ? file.id : null)}
+                      onRemove={() => {
+                        setPreviewingFile(current => (current === file.id ? null : current))
+                        setFiles(current => current.filter(f => f.id !== file.id))
+                      }}
+                    />
+                  ))}
+                </div>
+              )}
+              {reference !== null && (
+                <div className="mb-2 flex items-center gap-2">
+                  <input
+                    autoFocus
+                    className="min-w-0 flex-1 rounded-md border border-line bg-surface px-2 py-1.5 text-list outline-none focus:border-accent-line"
+                    value={reference}
+                    placeholder={tr('dot.add.referenceHint')}
+                    aria-label={tr('dot.add.reference')}
+                    onChange={e => setReference(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Escape') {
+                        setReference(null)
+                        area.current?.focus()
+                      }
+                      if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+                      e.preventDefault()
+                      addReference()
+                    }}
+                  />
+                  <button type="button" className="dot-small-button" onClick={addReference}>
+                    {tr('dot.add')}
+                  </button>
                   <button
                     type="button"
                     className="dot-icon-button"
-                    aria-label={tr('dot.add')}
-                    title={tr('dot.add')}
-                    aria-haspopup="menu"
-                    aria-expanded={!!addMenu}
-                    disabled={picking}
-                    onClick={e => {
-                      const rect = e.currentTarget.getBoundingClientRect()
-                      setAddMenu({ x: rect.left, y: rect.top - 100 })
-                    }}
+                    aria-label={tr('dot.closeDetails')}
+                    onClick={() => setReference(null)}
                   >
-                    {picking ? <Spinner /> : <Plus size={19} />}
-                  </button>
-                  <textarea
-                    ref={area}
-                    autoFocus
-                    onPaste={e => {
-                      const pasted = [...e.clipboardData.files]
-                      if (!pasted.length) return
-                      e.preventDefault()
-                      void addDropped(pasted)
-                    }}
-                    rows={1}
-                    aria-label={tr('dot.message')}
-                    placeholder={tr('dot.placeholderName', { name })}
-                    value={text}
-                    onChange={e => setText(e.target.value)}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                        e.preventDefault()
-                        void send()
-                      }
-                    }}
-                  />
-                  <VoiceButton voice={voice} size={32} />
-                  <button
-                    type="submit"
-                    className="dot-send"
-                    aria-label={tr('dot.send')}
-                    title={tr('dot.send')}
-                    disabled={busy || picking || tooLong || (!text.trim() && !files.length)}
-                  >
-                    <ArrowUp size={18} />
+                    <X size={16} />
                   </button>
                 </div>
-              </div>
-            </form>
+              )}
+            </DotComposer>
           </ComposerArea>
         </div>
-        {computer && <DotComputer onClose={() => setComputer(false)} />}
+        {computer && !unavailable && <DotComputer onClose={() => setComputer(false)} />}
         {details && (
           <div className="dot-detail-column">
             <button
@@ -1122,7 +1089,7 @@ export function DotConversation({
               outputs={outputs}
               workflows={snapshot?.runs.workflows}
               lastReplyAt={lastReplyAt}
-              onOpenComputer={() => setComputer(true)}
+              onOpenComputer={unavailable ? undefined : () => setComputer(true)}
               onRefresh={() => void readOverview()}
             />
           </div>

@@ -595,6 +595,18 @@ export class EngineHost {
     return adapter.readDot(account, target, options, signal)
   }
 
+  /** Local queue attachment references, without restoring or starting a session. */
+  dotQueuedAttachmentPaths(): string[] {
+    const { records, runtimes, store } = this.ctx
+    const paths = new Set<string>()
+    for (const record of records.values()) {
+      if (record.engine !== 'dot' && !record.dot) continue
+      const queue = runtimes.get(record.id)?.snapshot.queue ?? store.loadQueue(record).items
+      for (const item of queue) for (const file of item.files ?? []) if (file.path) paths.add(file.path)
+    }
+    return [...paths]
+  }
+
   readDotReceipt(account: string, target: { id: string; threadId: string }, signal?: AbortSignal) {
     const adapter = this.ctx.adapters.dot
     if (!(adapter instanceof DotAdapter)) throw new Error('Dot unavailable')

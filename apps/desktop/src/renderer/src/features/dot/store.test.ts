@@ -79,3 +79,17 @@ it('does not keep polling a hidden window, but retries right away when visible',
   await refreshDots()
   expect(catalog).toHaveBeenCalledTimes(2)
 })
+
+it('keeps the room mounted but marks it unavailable on a transient catalog IPC failure', async () => {
+  const { catalog, refreshDots, useDots } = await setup(true)
+  await refreshDots()
+  expect(useDots()).toMatchObject({ eligible: true, checked: true, entries: ready.entries })
+  catalog.mockRejectedValueOnce(new Error('temporary catalog IPC failure'))
+  await refreshDots()
+  expect(useDots()).toMatchObject({
+    eligible: true, checked: false, retryable: true, entries: [{ key: 'recovered', status: 'unavailable' }],
+  })
+  expect(caches.view).toHaveBeenCalledOnce()
+  await refreshDots()
+  expect(useDots()).toMatchObject({ checked: true, entries: ready.entries })
+})

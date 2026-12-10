@@ -78,7 +78,10 @@ export function initDotChat(ctx: AppContext, showMain: () => BrowserWindow): voi
   )
   ipc.handle(
     'dotChat:addFiles',
-    (event, value: unknown, files: unknown) => sessions.addFiles(bind(event.sender, value).key, files),
+    (event, value: unknown, files: unknown) => {
+      const { key, signal } = bind(event.sender, value)
+      return sessions.addFiles(key, files, signal)
+    },
     deny,
   )
   ipc.handle(

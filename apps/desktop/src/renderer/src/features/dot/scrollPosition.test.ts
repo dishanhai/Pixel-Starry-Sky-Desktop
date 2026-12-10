@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { captureDotScroll, DOT_BOTTOM, nearDotBottom, restoreDotScroll } from './scrollPosition'
+import { keepsDotBottomOnResize, captureDotScroll, DOT_BOTTOM, nearDotBottom, restoreDotScroll } from './scrollPosition'
 
 const setup = (top = 450, height = 1000) => {
   const scroller = {
@@ -46,4 +46,12 @@ it('falls back to the saved position when the old message is no longer in this p
   const { scroller, messages } = setup(0)
   restoreDotScroll(scroller, messages, { bottom: false, top: 125, anchor: { id: 'expired', offset: 0 } })
   expect(scroller.scrollTop).toBe(125)
+})
+
+
+it('distinguishes a Chromium resize-scroll before ResizeObserver from an upward user scroll', () => {
+  const before = { scrollTop: 3077, scrollHeight: 3641, clientHeight: 564 }
+  expect(keepsDotBottomOnResize(before, { ...before, scrollTop: 3135, clientHeight: 404 })).toBe(true)
+  expect(keepsDotBottomOnResize(before, { ...before, scrollTop: 2810, clientHeight: 404 })).toBe(false)
+  expect(keepsDotBottomOnResize(before, { ...before, scrollTop: 3135 })).toBe(false)
 })

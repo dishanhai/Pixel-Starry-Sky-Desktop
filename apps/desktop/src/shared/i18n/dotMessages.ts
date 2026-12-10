@@ -125,6 +125,22 @@ export const dotMessages = {
   'dot.presence.on': { zh: '在线', en: 'Online' },
   'dot.presence.off': { zh: '不在线', en: 'Offline' },
   'dot.unanswered': { zh: '{name} 暂未回复', en: '{name} has not replied yet' },
+  'dot.connectionWaiting': {
+    zh: '暂时无法验证 Dot 连接。可以继续编辑草稿，刷新并恢复连接后才能发送。',
+    en: 'Dot connection could not be verified. Keep editing your draft and refresh before sending.',
+  },
+  'dot.notice.idleWithoutReply': {
+    zh: '消息已送达。Dot 已空闲，但没有可见回复；后续队列已暂停，请到 ChatGPT 核对。',
+    en: 'Dot received your message but returned to idle without a visible reply; check ChatGPT',
+  },
+  'dot.notice.errorWithoutReply': {
+    zh: '消息已送达，但 Dot 报告了系统错误。后续队列已暂停，请到 ChatGPT 查看。',
+    en: 'Dot received your message but reported a system error; check ChatGPT',
+  },
+  'dot.error.temporaryConnection': {
+    zh: 'Dot 连接暂不可用，请刷新 Dot 列表。',
+    en: 'Dot connection temporarily unavailable; refresh the Dot list',
+  },
   'dot.workInProgress': { zh: '正在处理', en: 'In progress' },
   'dot.workAwaitingInput': { zh: '等待你的输入', en: 'Waiting for your input' },
   'dot.replying': { zh: '{name} 正在回复', en: '{name} is replying' },

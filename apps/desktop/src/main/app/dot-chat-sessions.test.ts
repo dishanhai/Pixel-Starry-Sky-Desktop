@@ -114,6 +114,8 @@ describe('multi-account Dot chats', () => {
       const reopened = new DotChatSessions(host as unknown as EngineHost, root)
       expect(reopened.snapshot(entry.key).record.id).toBe(snapshot.record.id)
       expect(host.createSession).toHaveBeenCalledTimes(1)
+      await expect(reopened.send(entry.key, snapshot.record.id, 'before refresh')).rejects.toThrow(/temporarily unavailable/)
+      await reopened.catalog(true)
       await expect(reopened.send(entry.key, 'other-session', 'hello')).rejects.toThrow(/changed/)
       expect(host.send).not.toHaveBeenCalled()
       await reopened.send(entry.key, snapshot.record.id, 'hello')
@@ -199,6 +201,46 @@ describe('multi-account Dot chats', () => {
     }
   })
 
+  it('keeps a verified room and local session through transient authentication without allowing remote actions', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dot-stale-session-'))
+    let record: SessionRecord
+    const host = {
+      accounts: vi.fn(async () => ({ accounts: [{ id: 'plus', plan: 'plus' }] })),
+      dotSignedIn: vi.fn(async () => true),
+      dotCatalog: vi.fn(async () => [{ id: 'dot', name: 'Dot', threadId: 't', status: 'active' }]),
+      sessions: () => record ? [{ record }] : [],
+      createSession: vi.fn((opts: Partial<SessionRecord>) => (record = { ...opts, id: 'local-dot' } as SessionRecord)),
+      renameSession: vi.fn(),
+      open: () => ({ record }),
+      send: vi.fn(),
+      readDot: vi.fn(async () => ({ history: { items: [], before: null } })),
+      dotComputerOffer: vi.fn(),
+    }
+    try {
+      const service = new DotChatSessions(host as unknown as EngineHost, root)
+      const key = (await service.catalog(true)).entries[0]!.key
+      const id = service.snapshot(key).record.id
+      host.dotSignedIn.mockRejectedValueOnce(new Error('temporary backend error'))
+      expect(await service.catalog(true)).toMatchObject({ eligible: true, retryable: true, entries: [{ key, status: 'unavailable' }] })
+      expect(service.snapshot(key).record.id).toBe(id)
+      await expect(service.send(key, id, 'draft')).rejects.toThrow(/temporarily unavailable/)
+      await expect(service.read(key, {})).rejects.toThrow(/temporarily unavailable/)
+      await expect(service.computerOffer(key, 'v=0')).rejects.toThrow(/temporarily unavailable/)
+      expect(host.send).not.toHaveBeenCalled()
+      expect(host.readDot).not.toHaveBeenCalled()
+      expect(host.dotComputerOffer).not.toHaveBeenCalled()
+      const afterRestart = new DotChatSessions(host as unknown as EngineHost, root)
+      host.accounts.mockRejectedValueOnce(new Error('list unavailable'))
+      expect(await afterRestart.catalog(true)).toMatchObject({ eligible: true, retryable: true, entries: [{ key, status: 'unavailable' }] })
+      expect((await afterRestart.catalog(true)).entries[0]).toMatchObject({ key, status: 'active' })
+      expect(afterRestart.snapshot(key).record.id).toBe(id)
+      await afterRestart.send(key, id, 'draft')
+      expect(host.send).toHaveBeenCalledOnce()
+      host.dotSignedIn.mockResolvedValueOnce(false)
+      expect((await afterRestart.catalog(true)).entries).toEqual([])
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
   it('respects the server denying Dot access to an eligible Plus account', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dot-plus-'))
     const host = {
@@ -266,6 +308,7 @@ describe('Dot unread messages and dropped files', () => {
       },
       renameSession: vi.fn(),
       open: (id: string) => ({ record: records.find(r => r.id === id), items: [] }),
+      dotQueuedAttachmentPaths: vi.fn<() => string[]>(() => []),
       item: (_id: string, itemId: string) => (delivered.has(itemId) ? { id: itemId } : null),
       readDot: vi.fn(async (_account, _entry, options: { after?: string } = {}) => ({
         history: {
@@ -459,29 +502,36 @@ describe('Dot unread messages and dropped files', () => {
       ])
       const uploads = join(t.root, 'dot-uploads')
       expect(readdirSync(uploads)).toHaveLength(1)
+      await expect(t.service.addFiles(t.key, [{ name: 'orphan.png', dataBase64: 'eA==' }, { nope: 1 }]))
+        .rejects.toThrow('Invalid Dot file drop')
+      expect(readdirSync(uploads)).toHaveLength(1)
       await expect(t.service.addFiles(t.key, [{ path: 'relative.txt' }])).rejects.toThrow('Invalid Dot file drop')
       await expect(t.service.addFiles(t.key, [{ nope: 1 }])).rejects.toThrow('Invalid Dot file drop')
       await expect(t.service.addFiles(t.key, [])).rejects.toThrow('Invalid Dot file drop')
       t.service.release(t.key)
       await vi.waitFor(() => expect(readdirSync(uploads)).toHaveLength(0))
       // Dot 忙时发的消息还排着（docs/ui/dot-optimize.md §9）：关窗口不删它带的粘贴文件，别的照删
-      const sessionId = t.service.snapshot(t.key).record.id
+      t.service.snapshot(t.key)
       await t.service.addFiles(t.key, [{ name: 'queued.png', dataBase64: Buffer.from('q').toString('base64') }])
       const queuedPath = join(uploads, readdirSync(uploads)[0]!, 'queued.png')
       await t.service.addFiles(t.key, [{ name: 'other.png', dataBase64: Buffer.from('o').toString('base64') }])
       expect(readdirSync(uploads)).toHaveLength(2)
-      const open = t.host.open
-      t.host.open = (id: string) => ({
-        ...open(id),
-        queue: id === sessionId ? [{ id: 'q1', status: 'queued', files: [{ path: queuedPath }] }] : [],
-      })
+      t.host.dotQueuedAttachmentPaths.mockReturnValue([queuedPath])
       t.service.release(t.key)
       await vi.waitFor(() => expect(readdirSync(uploads)).toHaveLength(1))
       expect(existsSync(queuedPath)).toBe(true)
-      // 下次启动：留下的临时文件夹整个删掉
-      writeFileSync(join(uploads, 'left.txt'), 'x')
+      // Leave a second, unreferenced paste behind as if the window closed on a crash.
+      await t.service.addFiles(t.key, [{ name: 'abandoned.png', dataBase64: 'eA==' }])
+      expect(readdirSync(uploads)).toHaveLength(2)
       new DotChatSessions(t.host as unknown as EngineHost, t.root)
-      expect(existsSync(uploads)).toBe(false)
+      expect(existsSync(queuedPath)).toBe(true)
+      expect(readdirSync(uploads)).toHaveLength(1)
+      t.host.dotQueuedAttachmentPaths.mockImplementationOnce(() => { throw new Error('queue unreadable') })
+      new DotChatSessions(t.host as unknown as EngineHost, t.root)
+      expect(existsSync(queuedPath)).toBe(true)
+      t.host.dotQueuedAttachmentPaths.mockReturnValue([])
+      new DotChatSessions(t.host as unknown as EngineHost, t.root)
+      expect(readdirSync(uploads)).toHaveLength(0)
     } finally {
       rmSync(t.root, { recursive: true, force: true })
     }

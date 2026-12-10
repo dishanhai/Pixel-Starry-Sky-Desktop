@@ -4,11 +4,19 @@ export type DotScrollPosition =
 
 export const DOT_BOTTOM: DotScrollPosition = { bottom: true }
 
-export function nearDotBottom({
-  scrollHeight,
-  scrollTop,
-  clientHeight,
-}: Pick<HTMLElement, 'scrollHeight' | 'scrollTop' | 'clientHeight'>): boolean {
+export type DotScrollGeometry = Pick<HTMLElement, 'scrollHeight' | 'scrollTop' | 'clientHeight'>
+
+export function dotScrollGeometry(el: HTMLElement): DotScrollGeometry {
+  return { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop, clientHeight: el.clientHeight }
+}
+
+/** Chromium can move scrollTop before ResizeObserver reports a growing composer. */
+export function keepsDotBottomOnResize(previous: DotScrollGeometry, next: DotScrollGeometry): boolean {
+  return next.scrollHeight - next.clientHeight > previous.scrollHeight - previous.clientHeight &&
+    next.scrollTop >= previous.scrollTop - 1
+}
+
+export function nearDotBottom({ scrollHeight, scrollTop, clientHeight }: DotScrollGeometry): boolean {
   return scrollHeight - scrollTop - clientHeight <= 48
 }
 

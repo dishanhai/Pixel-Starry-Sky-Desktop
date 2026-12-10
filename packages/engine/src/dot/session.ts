@@ -8,14 +8,16 @@ import type {
   WorkflowRun,
 } from '@pixelsky/protocol'
 import type { ChatSeed } from '../chat-log'
-import { DOT_FILE_LIMIT, dotRetryable, dotTextRejected } from './client'
+import { DOT_FILE_LIMIT, DotNotSentError, dotNotSent, dotRetryable, dotTextRejected } from './client'
 import type { EngineSession, SessionContext } from '../adapter'
 import type { DotClient, DotIdentity, DotMessage, DotWorkflow } from './client'
 
 export interface DotSessionOptions {
   pollMs?: number
-  /** 收到回复后 Dot 还在主对话里干活，最多再陪它等多久；到点按完成结束，排队的消息接着发（docs/ui/dot-optimize.md §9） */
+  /** Show a reminder after a long reply without treating an active Dot as finished. */
   busyTimeoutMs?: number
+  /** Read-only status reconciliation starts after this amount of time without a reply. */
+  firstReplyCheckMs?: number
   /** 读取出错后隔多久再试，试完这几次还不行才报错 */
   retryMs?: readonly number[]
   acquire?: (dot: DotIdentity) => () => void
@@ -31,6 +33,10 @@ const dotFlags = (steerAvailable: boolean, dotReplyWaitingSince?: number) => ({
   fastBlocked: null,
 })
 const RETRY_MS: readonly number[] = [1500, 3000, 6000, 12_000]
+const FIRST_REPLY_CHECK_MS = 60_000
+const STATUS_RECHECK_MS = 15_000
+const NO_VISIBLE_REPLY = 'Dot received your message but returned to idle without a visible reply; check ChatGPT'
+const ERROR_WITHOUT_REPLY = 'Dot received your message but reported a system error; check ChatGPT'
 
 type DotTurn = {
   abort: AbortController
@@ -78,17 +84,21 @@ export class DotSession implements EngineSession {
 
   async steer(text: string, userItemId: string, _images?: ImageAttachment[], files?: FileAttachment[]): Promise<void> {
     const turn = this.turn
-    if (!turn?.dot || turn.guidance) throw new Error('Dot is not ready to receive guidance')
+    if (!turn?.dot || turn.guidance) throw new DotNotSentError('Dot is not ready to receive guidance')
     const { dot } = turn
     const signal = turn.abort.signal
     turn.guidanceVersion++
+    let attempted = false
     const delivery = (async () => {
       const fileIds = await this.upload(dot, files ?? [], signal)
+      signal.throwIfAborted()
+      attempted = true
       const sent = await this.client.send(dot, text, userItemId, signal, fileIds)
       turn.lastGuidanceId = sent.id
       this.ctx.emit({ type: 'input_ack', id: userItemId, state: 'consumed' })
       this.ctx.emit({ type: 'flags', flags: dotFlags(true, Date.now()) })
     })().catch(error => {
+      if (!attempted || error instanceof DotNotSentError || dotTextRejected(error)) throw dotNotSent(error)
       this.ctx.emit({ type: 'input_ack', id: userItemId, state: 'uncertain' })
       throw error
     })
@@ -119,6 +129,7 @@ export class DotSession implements EngineSession {
         throw new Error('Dot thread changed; select the current Dot in a new session')
       this.ctx.setEngineSessionId(dot.threadId)
       const fileIds = await this.upload(dot, files, signal)
+      signal.throwIfAborted()
       attempted = true
       // Stable request ID across ambiguous transport responses. No implicit resend.
       const sent = await this.client.send(dot, text, userItemId, signal, fileIds)
@@ -130,9 +141,13 @@ export class DotSession implements EngineSession {
       let received = false
       let asked = false
       const emitted = new Set<string>()
-      const start = Date.now()
       const busyTimeout = this.options.busyTimeoutMs ?? 60 * 60_000
-      let busyDeadline = start + busyTimeout
+      const firstReplyCheck = this.options.firstReplyCheckMs ?? FIRST_REPLY_CHECK_MS
+      const recheck = Math.min(firstReplyCheck, STATUS_RECHECK_MS)
+      let busyDeadline = Date.now() + busyTimeout
+      let nextStatusCheck = Date.now() + firstReplyCheck
+      let idleSeen = false
+      let reminded = false
       let acknowledgedGuidance: string | undefined
       let awaitingGuidanceReply = false
       for (;;) {
@@ -149,21 +164,18 @@ export class DotSession implements EngineSession {
           received = false
           asked = false
           busyDeadline = Date.now() + busyTimeout
-        }
-        if (received && Date.now() >= busyDeadline) {
-          this.ctx.emit({
-            type: 'item_completed',
-            item: {
-              id: `dot-still-working-${sent.id}`,
-              kind: 'notice',
-              level: 'info',
-              text: 'Dot is still working; follow up in ChatGPT',
-            },
-          })
-          break
+          nextStatusCheck = Date.now() + firstReplyCheck
+          idleSeen = false
+          reminded = false
         }
         const from = after
-        const messages = await this.poll(() => this.client.messages(dot, from, signal), signal)
+        const messages = await this.observe(() => this.client.messages(dot, from, signal), signal)
+        if (!messages) {
+          // Disconnection is not confirmation that the remote turn stopped.
+          idleSeen = false
+          await delay(recheck, undefined, { signal })
+          continue
+        }
         for (const m of messages) {
           if (version !== turn.guidanceVersion) break
           after = m.id
@@ -216,26 +228,33 @@ export class DotSession implements EngineSession {
           }
         }
         if (version !== turn.guidanceVersion) continue
-        if (received) {
-          const activity = await this.poll(() => this.client.activity(dot, signal), signal)
+        if (received || Date.now() >= nextStatusCheck) {
+          const activity = await this.observe(() => this.client.activity(dot, signal), signal)
           if (version !== turn.guidanceVersion) continue
-          if (activity === 'systemError') throw new Error('Dot reported a system error; open ChatGPT')
-          // 等你在 ChatGPT 里确认 / 回答：这一轮到此为止，排队的消息（可能就是回答）接着发
-          if (activity === 'waiting') {
-            if (!asked)
-              this.ctx.emit({
-                type: 'item_completed',
-                item: {
-                  id: `dot-waiting-${sent.id}`,
-                  kind: 'notice',
-                  level: 'info',
-                  text: 'Dot needs your input in ChatGPT',
-                },
-              })
-            break
+          nextStatusCheck = Date.now() + recheck
+          if (activity === 'systemError') {
+            if (received) throw new Error('Dot reported a system error; open ChatGPT')
+            this.notice(`dot-no-reply-${sent.id}`, ERROR_WITHOUT_REPLY)
+            throw new Error(ERROR_WITHOUT_REPLY)
           }
-          // 不在忙就算这一轮结束（idle 之外 notLoaded 等也算）；还在忙就接着等它的新回复
-          if (activity !== 'active') break
+          if (activity === 'waiting' && !asked) {
+            this.notice(`dot-waiting-${sent.id}`, 'Dot needs your input in ChatGPT')
+            asked = true
+          }
+          if (!received) {
+            // A single idle sample can be the gap between receipt and remote processing.
+            if (activity === 'idle' && idleSeen) {
+              this.notice(`dot-no-reply-${sent.id}`, NO_VISIBLE_REPLY)
+              throw new Error(NO_VISIBLE_REPLY)
+            }
+            idleSeen = activity === 'idle'
+          } else if (activity !== undefined) {
+            if (activity !== 'active') break
+            if (!reminded && Date.now() >= busyDeadline) {
+              this.notice(`dot-still-working-${sent.id}`, 'Dot is still working; follow up in ChatGPT')
+              reminded = true
+            }
+          }
         }
         await delay(this.options.pollMs ?? 1500, undefined, { signal })
       }
@@ -249,7 +268,7 @@ export class DotSession implements EngineSession {
     } catch (error) {
       // A poll can fail while the user is sending guidance. Settle that delivery before ending the turn.
       await turn.guidance?.catch(() => undefined)
-      if (attempted && !confirmed && !dotTextRejected(error))
+      if (attempted && !confirmed && !(error instanceof DotNotSentError) && !dotTextRejected(error))
         this.ctx.emit({ type: 'input_ack', id: userItemId, state: 'uncertain' })
       this.ctx.emit({
         type: 'turn_completed',
@@ -261,6 +280,20 @@ export class DotSession implements EngineSession {
     } finally {
       this.ctx.emit({ type: 'flags', flags: dotFlags(false) })
       release?.()
+    }
+  }
+
+  private notice(id: string, text: string): void {
+    this.ctx.emit({ type: 'item_completed', item: { id, kind: 'notice', level: 'info', text } })
+  }
+
+  private async observe<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+    try {
+      return await this.poll(read, signal)
+    } catch (error) {
+      signal.throwIfAborted()
+      if (!dotRetryable(error)) throw error
+      return undefined
     }
   }
 

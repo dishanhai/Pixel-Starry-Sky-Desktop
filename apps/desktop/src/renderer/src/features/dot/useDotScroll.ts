@@ -1,5 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
-import { captureDotScroll, DOT_BOTTOM, nearDotBottom, restoreDotScroll, type DotScrollPosition } from './scrollPosition'
+import {
+  captureDotScroll, DOT_BOTTOM, dotScrollGeometry, keepsDotBottomOnResize, nearDotBottom, restoreDotScroll,
+  type DotScrollGeometry, type DotScrollPosition,
+} from './scrollPosition'
 import { dotViewCache } from './viewCache'
 
 export function useDotScroll(roomKey: string, visible: boolean) {
@@ -11,11 +14,16 @@ export function useDotScroll(roomKey: string, visible: boolean) {
   shown.current = visible
   const prepend = useRef<DotScrollPosition | null>(null)
   const wasVisible = useRef(false)
+  const geometry = useRef<DotScrollGeometry | null>(null)
   const [showJump, setShowJump] = useState(false)
 
   const trackScroll = () => {
     const el = scroller.current
     if (!visible || !el?.clientHeight || !messages.current) return
+    const previous = geometry.current
+    if (position.current.bottom && previous && keepsDotBottomOnResize(previous, dotScrollGeometry(el)))
+      restoreDotScroll(el, messages.current, DOT_BOTTOM)
+    geometry.current = dotScrollGeometry(el)
     position.current = captureDotScroll(el, messages.current)
     dotViewCache.putScroll(roomKey, position.current)
     setShowJump(!position.current.bottom)
@@ -38,6 +46,7 @@ export function useDotScroll(roomKey: string, visible: boolean) {
         restoreDotScroll(el, list, wanted)
         prepend.current = null
       }
+      geometry.current = dotScrollGeometry(el)
       setShowJump(!nearDotBottom(el))
     }
     wasVisible.current = canMeasure
@@ -57,6 +66,7 @@ export function useDotScroll(roomKey: string, visible: boolean) {
         restoreDotScroll(el, list, position.current)
         wasVisible.current = true
       }
+      geometry.current = dotScrollGeometry(el)
       setShowJump(!nearDotBottom(el))
     })
     observer.observe(el)
@@ -70,6 +80,7 @@ export function useDotScroll(roomKey: string, visible: boolean) {
     position.current = DOT_BOTTOM
     prepend.current = null
     restoreDotScroll(el, messages.current, DOT_BOTTOM)
+    geometry.current = dotScrollGeometry(el)
     dotViewCache.putScroll(roomKey, DOT_BOTTOM)
     setShowJump(false)
     el.focus({ preventScroll: true })

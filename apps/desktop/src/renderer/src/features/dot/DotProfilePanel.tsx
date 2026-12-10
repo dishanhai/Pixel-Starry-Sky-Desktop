@@ -161,7 +161,7 @@ export function DotProfilePanel({
           <p className="text-meta text-fg-muted">{workHint}</p>
         </div>
       )}
-      <button type="button" className="dot-computer-card" onClick={onOpenComputer}>
+      <button type="button" className="dot-computer-card" disabled={!onOpenComputer} onClick={onOpenComputer}>
         <span className="dot-computer-icon">
           <Monitor size={17} strokeWidth={1.6} />
         </span>
